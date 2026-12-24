@@ -588,7 +588,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     };
 
     const scheduleReliableFocus = (id: string, mf: MathfieldElement, edge?: "start" | "end") => {
-      // Immediate attempt + next-frame verification ensures rapid Enter presses always land on the new line
+      // Immediate attempt + follow-up checks ensure both rapid Enter and initial window startup show the blinking caret
       forceFocusField(mf, edge);
       requestAnimationFrame(() => {
         if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
@@ -600,6 +600,11 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
           forceFocusField(mf, edge);
         }
       }, 30);
+      setTimeout(() => {
+        if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
+          forceFocusField(mf, edge);
+        }
+      }, 150);
     };
 
     const registerField = (id: string, mf: MathfieldElement | null) => {
