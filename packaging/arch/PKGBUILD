@@ -1,0 +1,36 @@
+# Maintainer: Jaime Aldana <jaimealdanabeltran@gmail.com>
+pkgname=mathtyper
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight WYSIWYG mathematical equation editor inspired by MathType with LaTeX, MathML, SVG, and PNG export"
+arch=('x86_64')
+url="https://github.com/Jaime12aldana/MathTyper"
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'cairo' 'gdk-pixbuf2' 'glib2' 'hicolor-icon-theme')
+makedepends=('nodejs' 'npm' 'rust' 'cargo')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "MathTyper-$pkgver"
+  npm ci
+  npm run tauri build -- --bundles none
+}
+
+package() {
+  cd "MathTyper-$pkgver"
+  install -Dm755 "src-tauri/target/release/mathtyper" "$pkgdir/usr/bin/mathtyper"
+  install -Dm644 "src-tauri/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/mathtyper.png"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/mathtyper.desktop" <<'EOF'
+[Desktop Entry]
+Name=MathTyper
+Comment=WYSIWYG Mathematical Equation Editor
+Exec=mathtyper
+Icon=mathtyper
+Terminal=false
+Type=Application
+Categories=Education;Math;Science;Office;
+EOF
+}
