@@ -4,8 +4,10 @@ import {
   Code2,
   Copy,
   FileCode2,
+  FolderOpen,
   History,
   Image as ImageIcon,
+  Save,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
@@ -25,7 +27,9 @@ interface ExportBarProps {
   delimiterStyle: DelimiterStyle;
   onDelimiterStyleChange: (style: DelimiterStyle) => void;
   onCopyPrimary: () => Promise<void>;
-  onCopySvg: () => Promise<void>;
+  onCopyPng: () => Promise<void>;
+  onOpenMarkdown: () => Promise<void>;
+  onSaveMarkdown: () => Promise<void>;
   onExportSvg: () => Promise<void>;
   onExportPng: () => Promise<void>;
   pngOptions: PngExportOptions;
@@ -37,8 +41,8 @@ interface ExportBarProps {
 }
 
 const TARGET_OPTIONS: { id: ExportTarget; label: string; hint: string }[] = [
-  { id: "notion", label: "Notion", hint: "Con línea en blanco entre fórmulas" },
-  { id: "obsidian", label: "Obsidian", hint: "Sin línea en blanco entre fórmulas" },
+  { id: "notion", label: "Notion", hint: "Con línea en blanco entre fórmulas + salto final" },
+  { id: "obsidian", label: "Obsidian", hint: "Sin línea en blanco entre fórmulas + salto final" },
   { id: "pure-latex", label: "LaTeX puro", hint: "Sin delimitadores $" },
 ];
 
@@ -56,7 +60,9 @@ export const ExportBar: React.FC<ExportBarProps> = ({
   delimiterStyle,
   onDelimiterStyleChange,
   onCopyPrimary,
-  onCopySvg,
+  onCopyPng,
+  onOpenMarkdown,
+  onSaveMarkdown,
   onExportSvg,
   onExportPng,
   pngOptions,
@@ -68,7 +74,8 @@ export const ExportBar: React.FC<ExportBarProps> = ({
 }) => {
   const [showPngSettings, setShowPngSettings] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [justCopied, setJustCopied] = useState(false);
+  const [justCopiedText, setJustCopiedText] = useState(false);
+  const [justCopiedPng, setJustCopiedPng] = useState(false);
 
   const hasContent = nonEmptyLineCount > 0;
   const lineCount = Math.max(1, rawLinesText.split("\n").length);
@@ -76,8 +83,14 @@ export const ExportBar: React.FC<ExportBarProps> = ({
 
   const handleCopyClick = async () => {
     await onCopyPrimary();
-    setJustCopied(true);
-    setTimeout(() => setJustCopied(false), 1400);
+    setJustCopiedText(true);
+    setTimeout(() => setJustCopiedText(false), 1400);
+  };
+
+  const handleCopyPngClick = async () => {
+    await onCopyPng();
+    setJustCopiedPng(true);
+    setTimeout(() => setJustCopiedPng(false), 1400);
   };
 
   const targetMeta = TARGET_OPTIONS.find((t) => t.id === exportTarget);
@@ -189,21 +202,30 @@ export const ExportBar: React.FC<ExportBarProps> = ({
             type="button"
             className="mt-action-btn mt-btn-ghost"
             onClick={() => setShowHistory((v) => !v)}
-            title="Recent equations history"
+            title="Historial de ecuaciones recientes"
           >
             <History size={15} />
-            <span>History</span>
           </button>
 
           <button
             type="button"
             className="mt-action-btn mt-btn-secondary"
-            onClick={onCopySvg}
-            disabled={!hasContent}
-            title="Copy standalone vector SVG markup to clipboard"
+            onClick={onOpenMarkdown}
+            title="Abrir archivo de fórmula .md (Ctrl+O)"
           >
-            <FileCode2 size={15} />
-            <span>Copy SVG</span>
+            <FolderOpen size={14} />
+            <span>Abrir .md</span>
+          </button>
+
+          <button
+            type="button"
+            className="mt-action-btn mt-btn-secondary"
+            onClick={onSaveMarkdown}
+            disabled={!hasContent}
+            title="Guardar archivo de fórmula .md con el formato seleccionado (Ctrl+S)"
+          >
+            <Save size={14} />
+            <span>Guardar .md</span>
           </button>
 
           <button
@@ -211,10 +233,21 @@ export const ExportBar: React.FC<ExportBarProps> = ({
             className="mt-action-btn mt-btn-secondary"
             onClick={onExportSvg}
             disabled={!hasContent}
-            title="Save as vector SVG file (Ctrl+Shift+S)"
+            title="Exportar archivo SVG vectorial (Ctrl+Shift+S)"
           >
-            <FileCode2 size={15} />
+            <FileCode2 size={14} />
             <span>SVG</span>
+          </button>
+
+          <button
+            type="button"
+            className="mt-action-btn mt-btn-secondary"
+            onClick={handleCopyPngClick}
+            disabled={!hasContent}
+            title={`Copiar imagen PNG al portapapeles (${pngOptions.scale}x, ${pngOptions.background}) (Ctrl+Shift+I)`}
+          >
+            {justCopiedPng ? <Check size={14} /> : <ImageIcon size={14} />}
+            <span>{justCopiedPng ? "PNG!" : "Copy PNG"}</span>
           </button>
 
           <div className="mt-png-split">
@@ -223,23 +256,23 @@ export const ExportBar: React.FC<ExportBarProps> = ({
               className="mt-action-btn mt-btn-secondary mt-png-main"
               onClick={onExportPng}
               disabled={!hasContent}
-              title={`Save as PNG (${pngOptions.scale}x, ${pngOptions.background}) (Ctrl+Shift+P)`}
+              title={`Guardar archivo PNG (${pngOptions.scale}x, ${pngOptions.background}) (Ctrl+Shift+P)`}
             >
-              <ImageIcon size={15} />
+              <ImageIcon size={14} />
               <span>PNG {pngOptions.scale}x</span>
             </button>
             <button
               type="button"
               className="mt-action-btn mt-btn-secondary mt-png-gear"
               onClick={() => setShowPngSettings((v) => !v)}
-              title="PNG export settings"
+              title="Ajustes de PNG (resolución y fondo)"
             >
               <SlidersHorizontal size={13} />
             </button>
 
             {showPngSettings && (
               <div className="mt-popover mt-png-popover">
-                <div className="mt-popover-title">PNG Export Settings</div>
+                <div className="mt-popover-title">PNG Settings (Copy & Export)</div>
                 <label className="mt-png-row">
                   <span>Resolution</span>
                   <select
@@ -280,10 +313,10 @@ export const ExportBar: React.FC<ExportBarProps> = ({
             className="mt-action-btn mt-btn-primary"
             onClick={handleCopyClick}
             disabled={!hasContent}
-            title="Copy to clipboard (Ctrl+Shift+C)"
+            title="Copiar al portapapeles (Ctrl+Shift+C)"
           >
-            {justCopied ? <Check size={15} /> : <Copy size={15} />}
-            <span>{justCopied ? "Copied!" : copyButtonLabel}</span>
+            {justCopiedText ? <Check size={15} /> : <Copy size={15} />}
+            <span>{justCopiedText ? "Copied!" : copyButtonLabel}</span>
           </button>
         </div>
       </div>

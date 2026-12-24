@@ -21,7 +21,9 @@ import {
   parseMultilineLatexInput,
 } from "./utils/latexExport";
 import {
+  copyPngToClipboard,
   copyTextToClipboard,
+  openMarkdownWithDialog,
   saveBinaryWithDialog,
   saveTextWithDialog,
 } from "./utils/nativeBridge";
@@ -146,18 +148,21 @@ export const App: React.FC = () => {
     canvasRef.current?.focusLine(fresh.id, "start");
   }, []);
 
-  const handleRawLinesTextChange = useCallback((text: string) => {
-    const parsed = parseMultilineLatexInput(text);
-    setLines((prev) => {
-      const next = parsed.map((latex, idx) =>
-        prev[idx] ? { ...prev[idx], latex } : makeLine(latex)
-      );
-      if (!next.some((l) => l.id === activeLineId) && next[0]) {
-        setActiveLineId(next[0].id);
-      }
-      return next;
-    });
-  }, [activeLineId]);
+  const handleRawLinesTextChange = useCallback(
+    (text: string) => {
+      const parsed = parseMultilineLatexInput(text);
+      setLines((prev) => {
+        const next = parsed.map((latex, idx) =>
+          prev[idx] ? { ...prev[idx], latex } : makeLine(latex)
+        );
+        if (!next.some((l) => l.id === activeLineId) && next[0]) {
+          setActiveLineId(next[0].id);
+        }
+        return next;
+      });
+    },
+    [activeLineId]
+  );
 
   const handleLoadHistory = useCallback((savedLines: string[]) => {
     const restored = (savedLines.length > 0 ? savedLines : [""]).map((l) => makeLine(l));
@@ -224,17 +229,53 @@ export const App: React.FC = () => {
     }
   }, [delimiterStyle, exportTarget, nonEmptyLineCount, rawLatexLines, recordHistory, showToast]);
 
-  const handleCopySvg = useCallback(async () => {
+  const handleCopyPng = useCallback(async () => {
     if (nonEmptyLineCount === 0) return;
     try {
-      const { svg } = latexToStandaloneSvg(rawLatexLines, { paddingPx: 12 });
-      await copyTextToClipboard(svg);
+      const { rgba, blob, width, height } = await latexToPngBytes(rawLatexLines, pngOptions);
+      await copyPngToClipboard(rgba, width, height, blob);
       recordHistory(rawLatexLines);
-      showToast("Standalone SVG copied to clipboard");
+      showToast(`PNG copiado al portapapeles (${width}×${height}px)`);
     } catch (err) {
-      showToast(`SVG error: ${err instanceof Error ? err.message : String(err)}`);
+      showToast(`Error al copiar PNG: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [nonEmptyLineCount, rawLatexLines, recordHistory, showToast]);
+  }, [nonEmptyLineCount, pngOptions, rawLatexLines, recordHistory, showToast]);
+
+  const handleSaveMarkdown = useCallback(async () => {
+    const content = formatLinesForClipboard(rawLatexLines, exportTarget, delimiterStyle);
+    if (!content) return;
+    try {
+      const savedPath = await saveTextWithDialog(
+        content,
+        "formulas.md",
+        "md",
+        "Markdown Formula File",
+        "text/markdown;charset=utf-8"
+      );
+      if (savedPath) {
+        recordHistory(rawLatexLines);
+        const fileName = savedPath.split(/[\\/]/).pop() ?? savedPath;
+        showToast(`Guardado: ${fileName}`);
+      }
+    } catch (err) {
+      showToast(`Error al guardar .md: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [delimiterStyle, exportTarget, rawLatexLines, recordHistory, showToast]);
+
+  const handleOpenMarkdown = useCallback(async () => {
+    try {
+      const file = await openMarkdownWithDialog();
+      if (!file) return;
+      const parsed = parseMultilineLatexInput(file.content);
+      const restored = (parsed.length > 0 ? parsed : [""]).map((l) => makeLine(l));
+      setLines(restored);
+      setActiveLineId(restored[0].id);
+      canvasRef.current?.focusLine(restored[0].id, "end");
+      showToast(`Abierto: ${file.name} (${restored.length} ${restored.length === 1 ? "línea" : "líneas"})`);
+    } catch (err) {
+      showToast(`Error al abrir archivo: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [showToast]);
 
   const handleExportSvg = useCallback(async () => {
     if (nonEmptyLineCount === 0) return;
@@ -243,15 +284,28 @@ export const App: React.FC = () => {
         paddingPx: pngOptions.padding,
         background: pngOptions.background,
       });
-      const saved = await saveTextWithDialog(svg, "equation.svg", "svg", "SVG Image");
+      const saved = await saveTextWithDialog(
+        svg,
+        "equation.svg",
+        "svg",
+        "SVG Image",
+        "image/svg+xml;charset=utf-8"
+      );
       if (saved) {
         recordHistory(rawLatexLines);
-        showToast("Saved SVG file");
+        showToast("Archivo SVG guardado");
       }
     } catch (err) {
       showToast(`Export SVG failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [nonEmptyLineCount, pngOptions.background, pngOptions.padding, rawLatexLines, recordHistory, showToast]);
+  }, [
+    nonEmptyLineCount,
+    pngOptions.background,
+    pngOptions.padding,
+    rawLatexLines,
+    recordHistory,
+    showToast,
+  ]);
 
   const handleExportPng = useCallback(async () => {
     if (nonEmptyLineCount === 0) return;
@@ -266,7 +320,7 @@ export const App: React.FC = () => {
       );
       if (saved) {
         recordHistory(rawLatexLines);
-        showToast(`Saved PNG (${width}×${height}px)`);
+        showToast(`PNG guardado (${width}×${height}px)`);
       }
     } catch (err) {
       showToast(`Export PNG failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -276,11 +330,16 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts for rapid workflow
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
-        const key = e.key.toLowerCase();
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+
+      if (e.shiftKey) {
         if (key === "c") {
           e.preventDefault();
           void handleCopyPrimary();
+        } else if (key === "i") {
+          e.preventDefault();
+          void handleCopyPng();
         } else if (key === "s") {
           e.preventDefault();
           void handleExportSvg();
@@ -288,11 +347,26 @@ export const App: React.FC = () => {
           e.preventDefault();
           void handleExportPng();
         }
+      } else {
+        if (key === "s") {
+          e.preventDefault();
+          void handleSaveMarkdown();
+        } else if (key === "o") {
+          e.preventDefault();
+          void handleOpenMarkdown();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleCopyPrimary, handleExportPng, handleExportSvg]);
+  }, [
+    handleCopyPng,
+    handleCopyPrimary,
+    handleExportPng,
+    handleExportSvg,
+    handleOpenMarkdown,
+    handleSaveMarkdown,
+  ]);
 
   return (
     <div className="mt-app">
@@ -338,7 +412,9 @@ export const App: React.FC = () => {
         delimiterStyle={delimiterStyle}
         onDelimiterStyleChange={setDelimiterStyle}
         onCopyPrimary={handleCopyPrimary}
-        onCopySvg={handleCopySvg}
+        onCopyPng={handleCopyPng}
+        onOpenMarkdown={handleOpenMarkdown}
+        onSaveMarkdown={handleSaveMarkdown}
         onExportSvg={handleExportSvg}
         onExportPng={handleExportPng}
         pngOptions={pngOptions}

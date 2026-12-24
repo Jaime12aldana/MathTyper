@@ -47,6 +47,13 @@ interface MathLineRowProps {
   onCopySingleLine: (latex: string) => void;
 }
 
+function isCaretInMultilineEnv(mf: MathfieldElement): boolean {
+  const internal = mf as unknown as {
+    _mathfield?: { model?: { parentEnvironment?: { isMultiline?: boolean } } };
+  };
+  return Boolean(internal._mathfield?.model?.parentEnvironment?.isMultiline);
+}
+
 const MathLineRow = ({
   line,
   index,
@@ -63,9 +70,7 @@ const MathLineRow = ({
 }: MathLineRowProps) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const mfRef = useRef<MathfieldElement | null>(null);
-  const enterPressedAtRef = useRef<number>(0);
 
-  // Keep latest callbacks in refs so MathfieldElement listeners never go stale
   const callbacksRef = useRef({
     onFocus,
     onChange,
@@ -107,18 +112,34 @@ const MathLineRow = ({
       callbacksRef.current.onChange(line.id, mf.getValue("latex-expanded"));
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          e.stopPropagation();
+    // MathLive emits `beforeinput` with inputType="insertLineBreak" when Enter/Return
+    // is pressed in math/text mode (NEVER when Enter completes a \latex command).
+    // Note: WebKitGTK strips `inputType` on synthetic InputEvents, so MathLive also
+    // populates `data` with "insertLineBreak".
+    const handleBeforeInput = (e: Event) => {
+      const inputEvt = e as InputEvent;
+      if (
+        inputEvt.inputType === "insertLineBreak" ||
+        inputEvt.data === "insertLineBreak"
+      ) {
+        if (!isCaretInMultilineEnv(mf)) {
+          inputEvt.preventDefault();
           callbacksRef.current.onAddLineAfter(line.id);
-          return;
         }
-        if (!e.shiftKey) {
-          enterPressedAtRef.current = Date.now();
-        }
-      } else if (e.key === "Backspace") {
+      }
+    };
+
+    // Capture-phase listener on host runs BEFORE MathLive's shadow-DOM keydown listener
+    // so Ctrl+Enter and Backspace-on-empty-line work reliably even if MathLive stops bubbling.
+    const handleKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacksRef.current.onAddLineAfter(line.id);
+        return;
+      }
+
+      if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const currentVal = mf.getValue("latex-expanded").trim();
         if (currentVal === "" && callbacksRef.current.totalLines > 1) {
           e.preventDefault();
@@ -128,17 +149,10 @@ const MathLineRow = ({
       }
     };
 
-    const handleChange = () => {
-      // MathLive fires `change` on Enter ONLY when Enter wasn't consumed by a \latex
-      // command completion or matrix row insertion.
-      if (Date.now() - enterPressedAtRef.current < 180) {
-        enterPressedAtRef.current = 0;
-        callbacksRef.current.onAddLineAfter(line.id);
-      }
-    };
-
     const handleMoveOut = (e: Event) => {
-      const custom = e as CustomEvent<{ direction: "forward" | "backward" | "upward" | "downward" }>;
+      const custom = e as CustomEvent<{
+        direction: "forward" | "backward" | "upward" | "downward";
+      }>;
       if (custom.detail?.direction) {
         custom.preventDefault();
         callbacksRef.current.onMoveOut(callbacksRef.current.index, custom.detail.direction);
@@ -147,9 +161,9 @@ const MathLineRow = ({
 
     mf.addEventListener("focus", handleFocus);
     mf.addEventListener("input", handleInput);
-    mf.addEventListener("keydown", handleKeyDown);
-    mf.addEventListener("change", handleChange);
+    mf.addEventListener("beforeinput", handleBeforeInput);
     mf.addEventListener("move-out", handleMoveOut);
+    host.addEventListener("keydown", handleKeyDownCapture, { capture: true });
 
     host.innerHTML = "";
     host.appendChild(mf);
@@ -159,9 +173,9 @@ const MathLineRow = ({
     return () => {
       mf.removeEventListener("focus", handleFocus);
       mf.removeEventListener("input", handleInput);
-      mf.removeEventListener("keydown", handleKeyDown);
-      mf.removeEventListener("change", handleChange);
+      mf.removeEventListener("beforeinput", handleBeforeInput);
       mf.removeEventListener("move-out", handleMoveOut);
+      host.removeEventListener("keydown", handleKeyDownCapture, { capture: true });
       registerField(line.id, null);
       if (host.contains(mf)) {
         host.removeChild(mf);
@@ -171,7 +185,7 @@ const MathLineRow = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [line.id]);
 
-  // Sync external updates (e.g. typing in bottom LaTeX box or loading history)
+  // Sync external updates (e.g. typing in bottom LaTeX box, loading .md or history)
   useEffect(() => {
     const mf = mfRef.current;
     if (!mf) return;
@@ -253,14 +267,29 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     ref
   ) => {
     const fieldsMapRef = useRef<Map<string, MathfieldElement>>(new Map());
+    const pendingFocusRef = useRef<{ id: string; edge?: "start" | "end" } | null>(null);
     const activeLineIdRef = useRef(activeLineId);
     activeLineIdRef.current = activeLineId;
     const linesRef = useRef(lines);
     linesRef.current = lines;
 
+    const applyFocusToField = (mf: MathfieldElement, edge?: "start" | "end") => {
+      mf.focus();
+      if (edge === "end") {
+        mf.executeCommand("moveToMathfieldEnd");
+      } else if (edge === "start") {
+        mf.executeCommand("moveToMathfieldStart");
+      }
+    };
+
     const registerField = (id: string, mf: MathfieldElement | null) => {
       if (mf) {
         fieldsMapRef.current.set(id, mf);
+        if (pendingFocusRef.current?.id === id) {
+          const { edge } = pendingFocusRef.current;
+          pendingFocusRef.current = null;
+          requestAnimationFrame(() => applyFocusToField(mf, edge));
+        }
       } else {
         fieldsMapRef.current.delete(id);
       }
@@ -277,19 +306,16 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     };
 
     const focusLine = (id: string, edge?: "start" | "end") => {
-      requestAnimationFrame(() => {
-        const mf = fieldsMapRef.current.get(id);
-        if (!mf) return;
-        mf.focus();
-        if (edge === "end") {
-          mf.executeCommand("moveToMathfieldEnd");
-        } else if (edge === "start") {
-          mf.executeCommand("moveToMathfieldStart");
-        }
-      });
+      const existing = fieldsMapRef.current.get(id);
+      if (existing) {
+        pendingFocusRef.current = null;
+        requestAnimationFrame(() => applyFocusToField(existing, edge));
+      } else {
+        // Line is not mounted yet — will be focused deterministically upon mount in registerField
+        pendingFocusRef.current = { id, edge };
+      }
     };
 
-    // Focus initial line on mount
     useEffect(() => {
       if (lines[0]) {
         focusLine(lines[0].id);

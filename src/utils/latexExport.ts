@@ -63,10 +63,10 @@ export function formatLinesForClipboard(
   const separator = target === "notion" ? "\n\n" : "\n";
 
   if (delimiter === "inline") {
-    return cleaned.map((line) => `$${line}$`).join(separator);
+    return `${cleaned.map((line) => `$${line}$`).join(separator)}\n`;
   }
 
-  return cleaned.map((line) => `$$\n${line}\n$$`).join(separator);
+  return `${cleaned.map((line) => `$$\n${line}\n$$`).join(separator)}\n`;
 }
 
 /**
@@ -190,7 +190,13 @@ export function latexToStandaloneSvg(
 export async function latexToPngBytes(
   rawLines: string | string[],
   options: PngExportOptions
-): Promise<{ bytes: Uint8Array; blob: Blob; width: number; height: number }> {
+): Promise<{
+  bytes: Uint8Array;
+  rgba: Uint8Array;
+  blob: Blob;
+  width: number;
+  height: number;
+}> {
   const { svg, widthPx, heightPx } = latexToStandaloneSvg(rawLines, {
     paddingPx: options.padding,
     background: options.background,
@@ -227,6 +233,13 @@ export async function latexToPngBytes(
     ctx.scale(scale, scale);
     ctx.drawImage(img, 0, 0, widthPx, heightPx);
 
+    const imageData = ctx.getImageData(0, 0, canvasWidth, canvasHeight);
+    const rgba = new Uint8Array(
+      imageData.data.buffer,
+      imageData.data.byteOffset,
+      imageData.data.byteLength
+    ).slice();
+
     const pngBlob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
@@ -237,6 +250,7 @@ export async function latexToPngBytes(
     const buffer = await pngBlob.arrayBuffer();
     return {
       bytes: new Uint8Array(buffer),
+      rgba,
       blob: pngBlob,
       width: canvasWidth,
       height: canvasHeight,

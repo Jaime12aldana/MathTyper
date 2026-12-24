@@ -21,9 +21,11 @@ Built with **Tauri v2 (Rust)**, **React**, **TypeScript**, **MathLive**, and **M
   - **Notion** preset: wraps each line in `$...$` (inline) or `$$...$$` (block) separated by a **blank line** (`\n\n`) so Notion parses every line as an equation.
   - **Obsidian** preset: wraps each line in `$...$` (inline) or `$$...$$` (block) with **no blank line** (`\n`) between formulas.
   - **LaTeX puro** preset: clean standard LaTeX without `$` delimiters (plus quick per-line copy buttons).
-- **Offline Vector & Raster Export**:
-  - **Copy SVG** / **Export SVG** — 100% standalone path-based SVG (supports single and stacked multi-line equations, no external fonts required).
-  - **Export PNG** — configurable `2x` / `3x` / `4x` DPI scaling with transparent or white background.
+- **Offline Vector, Raster & Markdown File Export**:
+  - **Save / Open `.md`** (`Ctrl+S` / `Ctrl+O`) — save equations in the active Markdown format (Notion, Obsidian, or pure LaTeX) and reopen `.md` files directly into the visual editor.
+  - **Copy PNG** (`Ctrl+Shift+I`) — copies the rendered high-DPI PNG image directly to the system clipboard (no temp files required) with the chosen `2x`/`3x`/`4x` scale and transparent/white background.
+  - **Export SVG** (`Ctrl+Shift+S`) — 100% standalone path-based SVG (supports single and stacked multi-line equations, no external fonts required).
+  - **Export PNG** (`Ctrl+Shift+P`) — save `.png` at `2x` / `3x` / `4x` DPI with transparent or white background.
 - **Bidirectional Multi-Line LaTeX Bar & Recent History**: Edit visually or paste multi-line LaTeX / Notion / Obsidian formulas directly, and recall recent equations anytime.
 
 ## Keyboard Shortcuts
@@ -31,7 +33,9 @@ Built with **Tauri v2 (Rust)**, **React**, **TypeScript**, **MathLive**, and **M
 | Shortcut | Action |
 | --- | --- |
 | `Enter` / `Ctrl + Enter` | Add a new equation line below |
+| `Ctrl + S` / `Ctrl + O` | Save / Open `.md` formula file |
 | `Ctrl + Shift + C` | Copy formula(s) in the selected target format (Notion / Obsidian / LaTeX puro) |
+| `Ctrl + Shift + I` | Copy rendered PNG image directly to clipboard |
 | `Ctrl + Shift + S` | Export standalone `.svg` |
 | `Ctrl + Shift + P` | Export high-DPI `.png` |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |
