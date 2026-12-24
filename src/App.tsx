@@ -29,7 +29,20 @@ import {
 } from "./utils/nativeBridge";
 
 const HISTORY_STORAGE_KEY = "mathtyper.history.v2";
+const SIDE_PANEL_WIDTH_KEY = "mathtyper.sidePanelWidth.v1";
+const DEFAULT_SIDE_PANEL_WIDTH = 380;
 const MAX_UNDO_STEPS = 80;
+
+function loadSidePanelWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDE_PANEL_WIDTH_KEY);
+    const num = raw ? Number(raw) : NaN;
+    if (Number.isFinite(num) && num >= 240 && num <= 1200) return num;
+  } catch {
+    // Ignore
+  }
+  return DEFAULT_SIDE_PANEL_WIDTH;
+}
 
 interface DocSnapshot {
   lines: EquationLine[];
@@ -77,6 +90,8 @@ export const App: React.FC = () => {
   const initialLine = useMemo(() => makeLine(""), []);
   const [activeTab, setActiveTab] = useState<TabId>("general");
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [sidePanelWidth, setSidePanelWidth] = useState<number>(loadSidePanelWidth);
+  const [isResizingPanel, setIsResizingPanel] = useState<boolean>(false);
   const [lines, setLines] = useState<EquationLine[]>([initialLine]);
   const [activeLineId, setActiveLineId] = useState<string>(initialLine.id);
   const [selectionRange, setSelectionRange] = useState<LineSelectionRange | null>(null);
@@ -175,6 +190,34 @@ export const App: React.FC = () => {
     setLines(restored.lines);
     setActiveLineId(restored.activeLineId);
     canvasRef.current?.focusLine(restored.activeLineId, "end");
+  }, []);
+
+  const handleStartPanelResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingPanel(true);
+
+    const onMouseMove = (moveEvt: MouseEvent) => {
+      const maxW = Math.max(300, window.innerWidth - 260);
+      const nextW = Math.max(240, Math.min(maxW, window.innerWidth - moveEvt.clientX - 10));
+      setSidePanelWidth(Math.round(nextW));
+    };
+
+    const onMouseUp = () => {
+      setIsResizingPanel(false);
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      setSidePanelWidth((current) => {
+        try {
+          localStorage.setItem(SIDE_PANEL_WIDTH_KEY, String(current));
+        } catch {
+          // Ignore
+        }
+        return current;
+      });
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
   }, []);
 
   const handleZoomStep = useCallback((delta: number) => {
@@ -752,21 +795,6 @@ export const App: React.FC = () => {
       />
 
       <main className={`mt-workspace ${isExpanded ? "mt-workspace-split" : ""}`}>
-        {isExpanded && (
-          <ExpandedSidePanel
-            onInsertLatex={handleInsertLatex}
-            onInsertMatrix={handleInsertMatrix}
-            onCommand={handleCommand}
-            onApplyColor={handleApplyColor}
-            onApplyBgColor={handleApplyBgColor}
-            autoItalic={autoItalic}
-            fontFamily={fontFamily}
-            onFontFamilyChange={setFontFamily}
-            fontSize={fontSize}
-            onFontSizeChange={setFontSize}
-          />
-        )}
-
         <MathCanvas
           ref={canvasRef}
           lines={lines}
@@ -795,6 +823,39 @@ export const App: React.FC = () => {
           autoItalic={autoItalic}
           onToggleAutoItalic={() => setAutoItalic((v) => !v)}
         />
+
+        {isExpanded && (
+          <>
+            <div
+              className={`mt-panel-resizer ${isResizingPanel ? "active" : ""}`}
+              onMouseDown={handleStartPanelResize}
+              onDoubleClick={() => {
+                setSidePanelWidth(DEFAULT_SIDE_PANEL_WIDTH);
+                try {
+                  localStorage.setItem(SIDE_PANEL_WIDTH_KEY, String(DEFAULT_SIDE_PANEL_WIDTH));
+                } catch {
+                  // Ignore
+                }
+              }}
+              title="Arrastra para ampliar o reducir el panel lateral (doble clic para restablecer)"
+              role="separator"
+              aria-orientation="vertical"
+            />
+            <ExpandedSidePanel
+              width={sidePanelWidth}
+              onInsertLatex={handleInsertLatex}
+              onInsertMatrix={handleInsertMatrix}
+              onCommand={handleCommand}
+              onApplyColor={handleApplyColor}
+              onApplyBgColor={handleApplyBgColor}
+              autoItalic={autoItalic}
+              fontFamily={fontFamily}
+              onFontFamilyChange={setFontFamily}
+              fontSize={fontSize}
+              onFontSizeChange={setFontSize}
+            />
+          </>
+        )}
       </main>
 
       <ExportBar

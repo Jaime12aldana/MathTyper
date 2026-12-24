@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, PanelLeftClose, PanelLeftOpen, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, Copy, PanelRightClose, PanelRightOpen, ZoomIn, ZoomOut } from "lucide-react";
 import { TOOLBAR_TABS } from "../data/toolbarTabs";
 import type {
   DelimiterStyle,
@@ -66,11 +66,11 @@ const SECTION_LABELS: Record<TabId, string> = {
 function computeFixedPos(el: HTMLElement | null): PopoverPos | undefined {
   if (!el) return undefined;
   const rect = el.getBoundingClientRect();
-  const maxLeft = Math.max(8, window.innerWidth - 220);
+  const maxLeft = Math.max(8, window.innerWidth - 200);
   const maxTop = Math.max(8, window.innerHeight - 260);
   return {
     top: Math.min(rect.bottom + 4, maxTop),
-    left: Math.min(rect.left, maxLeft),
+    left: Math.min(Math.max(8, rect.left), maxLeft),
   };
 }
 
@@ -361,7 +361,7 @@ export const Toolbar: React.FC<ToolbarSharedProps> = (props) => {
           </div>
         ) : (
           <div className="mt-expanded-header-title">
-            <PanelLeftClose size={15} />
+            <PanelRightClose size={15} />
             <span>Panel lateral de símbolos</span>
           </div>
         )}
@@ -411,7 +411,7 @@ export const Toolbar: React.FC<ToolbarSharedProps> = (props) => {
                 : "Expandir secciones en un panel lateral"
             }
           >
-            {isExpanded ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+            {isExpanded ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
             <span>{isExpanded ? "Vista por pestañas" : "Panel lateral"}</span>
           </button>
 
@@ -458,6 +458,7 @@ export const Toolbar: React.FC<ToolbarSharedProps> = (props) => {
 };
 
 interface SidePanelProps {
+  width: number;
   onInsertLatex: (latex: string) => void;
   onInsertMatrix: (kind: MatrixKind, rows: number, cols: number) => void;
   onCommand: (cmd: EditorCommand) => void;
@@ -471,7 +472,7 @@ interface SidePanelProps {
 }
 
 /**
- * Expanded mode Left Side Panel showing all 9 sections cleanly labeled and stacked vertically.
+ * Expanded mode Right Side Panel showing all 9 sections cleanly labeled and stacked vertically.
  */
 export const ExpandedSidePanel: React.FC<SidePanelProps> = (props) => {
   const { containerRef, renderGroup, renderFontControls } = useToolbarGroups({
@@ -480,7 +481,12 @@ export const ExpandedSidePanel: React.FC<SidePanelProps> = (props) => {
   });
 
   return (
-    <aside className="mt-side-panel" ref={containerRef} aria-label="Panel lateral de símbolos">
+    <aside
+      className="mt-side-panel"
+      style={{ width: `${props.width}px` }}
+      ref={containerRef}
+      aria-label="Panel lateral de símbolos"
+    >
       {TOOLBAR_TABS.map((tab) => (
         <section className="mt-section-card mt-side-section" key={tab.id}>
           <div className="mt-section-title">{SECTION_LABELS[tab.id]}</div>

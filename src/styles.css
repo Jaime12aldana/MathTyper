@@ -683,7 +683,7 @@ body,
   padding: 8px;
   display: flex;
   min-height: 0;
-  gap: 8px;
+  gap: 0;
 }
 
 .mt-workspace-split {
@@ -691,10 +691,35 @@ body,
   align-items: stretch;
 }
 
+.mt-panel-resizer {
+  width: 10px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+}
+
+.mt-panel-resizer::after {
+  content: "";
+  width: 3px;
+  height: 44px;
+  border-radius: 999px;
+  background: #b6c6d1;
+  transition: background 0.12s ease, height 0.12s ease;
+}
+
+.mt-panel-resizer:hover::after,
+.mt-panel-resizer.active::after {
+  background: var(--mt-accent);
+  height: 72px;
+}
+
 .mt-side-panel {
-  width: 360px;
-  max-width: 44vw;
   min-width: 240px;
+  max-width: 78vw;
   flex-shrink: 0;
   background: var(--mt-ribbon-bg);
   border: 1px solid var(--mt-border);
