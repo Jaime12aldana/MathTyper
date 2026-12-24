@@ -33,7 +33,7 @@ Built with **Tauri v2 (Rust)**, **React**, **TypeScript**, **MathLive**, and **M
 | Shortcut | Action |
 | --- | --- |
 | `Enter` / `Ctrl + Enter` | Add a new equation line below |
-| `Ctrl + Shift + D` | Duplicate current line (or selected lines) below |
+| `Ctrl + D` | Duplicate current line (or selected lines) below |
 | `Ctrl + Shift + ↑ / ↓` | Move current line (or selected lines) up / down |
 | `Ctrl + A` | Select all lines |
 | `Ctrl + S` / `Ctrl + O` | Save / Open `.md` formula file |

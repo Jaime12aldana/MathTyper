@@ -124,7 +124,6 @@ export const App: React.FC = () => {
   activeLineIdRef.current = activeLineId;
   const selectionRangeRef = useRef(selectionRange);
   selectionRangeRef.current = selectionRange;
-  const lastAddedLineRef = useRef<{ id: string; at: number } | null>(null);
 
   const pushSnapshot = useCallback(
     (nextLines: EquationLine[], nextActiveId: string, immediate: boolean) => {
@@ -266,14 +265,8 @@ export const App: React.FC = () => {
 
   const handleAddLineAfter = useCallback(
     (id: string) => {
-      const now = Date.now();
-      const recent = lastAddedLineRef.current;
-      // If rapid Enter presses fired before focus finished moving to the newly created line,
-      // append after that newest active line rather than stacking blanks under the old line.
-      const effectiveId =
-        recent && now - recent.at < 180 && recent.id === activeLineIdRef.current
-          ? recent.id
-          : id;
+      // Always insert after the true active line (so rapid Enter presses advance sequentially down)
+      const effectiveId = activeLineIdRef.current || id;
 
       const newLine = makeLine("");
       const prev = linesRef.current;
@@ -282,7 +275,8 @@ export const App: React.FC = () => {
       if (idx === -1) next.push(newLine);
       else next.splice(idx + 1, 0, newLine);
 
-      lastAddedLineRef.current = { id: newLine.id, at: now };
+      linesRef.current = next;
+      activeLineIdRef.current = newLine.id;
       setLines(next);
       setActiveLineId(newLine.id);
       pushSnapshot(next, newLine.id, true);
@@ -304,10 +298,14 @@ export const App: React.FC = () => {
         const newStart = end + 1;
         const newEnd = end + clones.length;
         const focusTarget = clones[clones.length - 1];
+        const nextRange = { anchor: newStart, focus: newEnd };
 
+        linesRef.current = next;
+        activeLineIdRef.current = focusTarget.id;
+        selectionRangeRef.current = nextRange;
         setLines(next);
         setActiveLineId(focusTarget.id);
-        setSelectionRange({ anchor: newStart, focus: newEnd });
+        setSelectionRange(nextRange);
         pushSnapshot(next, focusTarget.id, true);
         canvasRef.current?.focusLine(focusTarget.id, "end");
         return;
@@ -321,6 +319,8 @@ export const App: React.FC = () => {
       const next = [...prev];
       next.splice(idx + 1, 0, duplicate);
 
+      linesRef.current = next;
+      activeLineIdRef.current = duplicate.id;
       setLines(next);
       setActiveLineId(duplicate.id);
       pushSnapshot(next, duplicate.id, true);
@@ -345,9 +345,12 @@ export const App: React.FC = () => {
         const without = [...prev.slice(0, start), ...prev.slice(end + 1)];
         const insertAt = start + delta;
         const next = [...without.slice(0, insertAt), ...block, ...without.slice(insertAt)];
+        const nextRange = { anchor: range.anchor + delta, focus: range.focus + delta };
 
+        linesRef.current = next;
+        selectionRangeRef.current = nextRange;
         setLines(next);
-        setSelectionRange({ anchor: range.anchor + delta, focus: range.focus + delta });
+        setSelectionRange(nextRange);
         pushSnapshot(next, activeLineIdRef.current, true);
         canvasRef.current?.focusLine(activeLineIdRef.current);
         return;
@@ -363,6 +366,8 @@ export const App: React.FC = () => {
       const [moved] = next.splice(idx, 1);
       next.splice(targetIdx, 0, moved);
 
+      linesRef.current = next;
+      activeLineIdRef.current = moved.id;
       setLines(next);
       setActiveLineId(moved.id);
       pushSnapshot(next, moved.id, true);
@@ -692,10 +697,7 @@ export const App: React.FC = () => {
       const key = e.key.toLowerCase();
 
       if (e.shiftKey) {
-        if (key === "d" && !isPlainInput) {
-          e.preventDefault();
-          handleDuplicateLines(activeLineIdRef.current);
-        } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !isPlainInput) {
+        if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !isPlainInput) {
           e.preventDefault();
           handleMoveLines(activeLineIdRef.current, e.key === "ArrowUp" ? -1 : 1);
         } else if (key === "c") {
@@ -715,7 +717,10 @@ export const App: React.FC = () => {
           handleRedo();
         }
       } else {
-        if (key === "s") {
+        if (key === "d" && !isPlainInput) {
+          e.preventDefault();
+          handleDuplicateLines(activeLineIdRef.current);
+        } else if (key === "s") {
           e.preventDefault();
           void handleSaveMarkdown();
         } else if (key === "o") {

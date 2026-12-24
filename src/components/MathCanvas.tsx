@@ -280,8 +280,8 @@ const MathLineRow = ({
       const cb = callbacksRef.current;
 
       if (mod && !e.altKey) {
-        // Sublime-style duplicate line(s): Ctrl+Shift+D
-        if (e.shiftKey && key === "d") {
+        // Sublime-style duplicate line(s): Ctrl+D
+        if (key === "d" && !e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
           cb.onDuplicateLines(line.id);
@@ -554,6 +554,9 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
   ) => {
     const fieldsMapRef = useRef<Map<string, MathfieldElement>>(new Map());
     const pendingFocusRef = useRef<{ id: string; edge?: "start" | "end" } | null>(null);
+    const focusLockRef = useRef<{ targetId: string; until: number; edge?: "start" | "end" } | null>(
+      null
+    );
     const dragAnchorRef = useRef<number | null>(null);
 
     const activeLineIdRef = useRef(activeLineId);
@@ -588,23 +591,50 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     };
 
     const scheduleReliableFocus = (id: string, mf: MathfieldElement, edge?: "start" | "end") => {
-      // Immediate attempt + follow-up checks ensure both rapid Enter and initial window startup show the blinking caret
+      // Lock focus to `id` past MathLive's internal 60ms onFocus() timer so a previous line's
+      // delayed keyboardDelegate.focus() cannot steal focus back on rapid Enter presses.
+      focusLockRef.current = { targetId: id, until: Date.now() + 160, edge };
+
+      // Blur any other field that might still hold focus
+      fieldsMapRef.current.forEach((otherMf, otherId) => {
+        if (otherId !== id && otherMf.hasFocus()) {
+          otherMf.blur();
+        }
+      });
+
       forceFocusField(mf, edge);
+
       requestAnimationFrame(() => {
         if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
           forceFocusField(mf, edge);
         }
       });
+      // Check right after MathLive's 60ms onFocus timer completes
       setTimeout(() => {
         if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
           forceFocusField(mf, edge);
         }
-      }, 30);
+      }, 80);
       setTimeout(() => {
         if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
           forceFocusField(mf, edge);
         }
-      }, 150);
+      }, 170);
+    };
+
+    const handleRowFocus = (id: string) => {
+      const lock = focusLockRef.current;
+      if (lock && Date.now() < lock.until && id !== lock.targetId) {
+        // Stale focus fired from a previous line's 60ms MathLive timer — bounce it back!
+        const staleMf = fieldsMapRef.current.get(id);
+        staleMf?.blur();
+        const targetMf = fieldsMapRef.current.get(lock.targetId);
+        if (targetMf && targetMf.isConnected) {
+          forceFocusField(targetMf, lock.edge);
+        }
+        return;
+      }
+      onActiveLineChange(id);
     };
 
     const registerField = (id: string, mf: MathfieldElement | null) => {
@@ -634,6 +664,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     };
 
     const focusLine = (id: string, edge?: "start" | "end") => {
+      focusLockRef.current = { targetId: id, until: Date.now() + 160, edge };
       const existing = fieldsMapRef.current.get(id);
       if (existing && existing.isConnected) {
         pendingFocusRef.current = null;
@@ -876,7 +907,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               autoItalic={autoItalic}
               registerField={registerField}
               onFieldMounted={handleFieldMounted}
-              onFocus={onActiveLineChange}
+              onFocus={handleRowFocus}
               onChange={onLineChange}
               onAddLineAfter={onAddLineAfter}
               onInsertLinesAfter={onInsertLinesAfter}
@@ -918,7 +949,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
 
             {hasMultiSelection && (
               <span className="mt-selection-pill">
-                {selEnd - selStart + 1} líneas seleccionadas (Ctrl+C / Ctrl+X / Ctrl+Shift+D / Supr)
+                {selEnd - selStart + 1} líneas seleccionadas (Ctrl+C / Ctrl+X / Ctrl+D / Supr)
               </span>
             )}
           </div>
