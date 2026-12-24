@@ -109,7 +109,7 @@ export function combineLinesForRender(rawLines: string[]): string {
   if (cleaned.length === 0) return "";
   if (cleaned.length === 1) return cleaned[0];
 
-  return `\\begin{array}{l}\n${cleaned.join(" \\\\[0.55em]\n")}\n\\end{array}`;
+  return `\\begin{array}{l}\n${cleaned.join(" \\\\[0.22em]\n")}\n\\end{array}`;
 }
 
 /**

@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Copy, ZoomIn, ZoomOut } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Copy, LayoutGrid, ZoomIn, ZoomOut } from "lucide-react";
 import { TOOLBAR_TABS } from "../data/toolbarTabs";
 import type {
   DelimiterStyle,
@@ -44,31 +44,17 @@ type OpenPopover =
   | { type: "bgColor" }
   | null;
 
-interface VisibleGroupEntry {
-  tabId: TabId;
-  tabShort: string;
-  group: ToolbarGroup;
-  isExtra: boolean;
-}
-
-const EXTRA_TAB_PRIORITY: TabId[] = [
-  "general",
-  "greek",
-  "calculus",
-  "symbols",
-  "matrices",
-  "arrows",
-  "bigops",
-  "decorations",
-  "scripts",
-];
-
-function estimateGroupWidthPx(group: ToolbarGroup): number {
-  const cols = Math.ceil(group.items.length / group.rows);
-  const colWidth = group.rows === 2 ? 33 : 25;
-  const dropdownWidth = group.dropdown && group.dropdown.length > 0 ? 15 : 0;
-  return cols * colWidth + dropdownWidth + 16;
-}
+const SECTION_LABELS: Record<TabId, string> = {
+  general: "General",
+  symbols: "Símbolos",
+  arrows: "Flechas",
+  greek: "Griego y alfabetos",
+  matrices: "Matrices y elemental",
+  scripts: "Índices y diseño",
+  decorations: "Paréntesis y acentos",
+  bigops: "Grandes operadores",
+  calculus: "Cálculo",
+};
 
 export const Toolbar: React.FC<ToolbarProps> = ({
   activeTab,
@@ -94,11 +80,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 }) => {
   const [popover, setPopover] = useState<OpenPopover>(null);
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
-  const [ribbonWidth, setRibbonWidth] = useState<number>(1100);
   const [justCopied, setJustCopied] = useState<boolean>(false);
 
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const ribbonBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -117,86 +101,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    const el = ribbonBodyRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-
-    const updateWidth = () => {
-      const w = el.clientWidth;
-      if (w > 0) setRibbonWidth(w);
-    };
-    updateWidth();
-
-    const observer = new ResizeObserver(updateWidth);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  const visibleGroups = useMemo<VisibleGroupEntry[]>(() => {
-    const activeTabObj = TOOLBAR_TABS.find((t) => t.id === activeTab) ?? TOOLBAR_TABS[0];
-
-    if (isExpanded) {
-      // Show active tab first, followed by all remaining tabs so every symbol is 1 click away
-      const orderedTabs = [
-        activeTabObj,
-        ...TOOLBAR_TABS.filter((t) => t.id !== activeTabObj.id),
-      ];
-      const all: VisibleGroupEntry[] = [];
-      for (const tab of orderedTabs) {
-        for (const group of tab.groups) {
-          all.push({
-            tabId: tab.id,
-            tabShort: tab.title,
-            group,
-            isExtra: tab.id !== activeTabObj.id,
-          });
-        }
-      }
-      return all;
-    }
-
-    // Smart responsive single-row fill: always show active tab groups, then fill any
-    // remaining horizontal width with high-utility groups from other tabs.
-    const entries: VisibleGroupEntry[] = activeTabObj.groups.map((group) => ({
-      tabId: activeTabObj.id,
-      tabShort: activeTabObj.title,
-      group,
-      isExtra: false,
-    }));
-
-    let usedWidth = entries.reduce((sum, e) => sum + estimateGroupWidthPx(e.group), 0);
-    if (activeTabObj.id === "general") {
-      usedWidth += 135; // font & size selectors
-    }
-
-    const available = ribbonWidth - 16;
-    if (usedWidth < available - 90) {
-      for (const tabId of EXTRA_TAB_PRIORITY) {
-        if (tabId === activeTabObj.id) continue;
-        const otherTab = TOOLBAR_TABS.find((t) => t.id === tabId);
-        if (!otherTab) continue;
-
-        for (const group of otherTab.groups) {
-          // Skip redundant edit/format groups when borrowing from general
-          if (tabId === "general" && (group.id === "gen-edit" || group.id === "gen-format")) {
-            continue;
-          }
-          const w = estimateGroupWidthPx(group);
-          if (usedWidth + w <= available) {
-            entries.push({
-              tabId: otherTab.id,
-              tabShort: otherTab.title,
-              group,
-              isExtra: true,
-            });
-            usedWidth += w;
-          }
-        }
-      }
-    }
-
-    return entries;
-  }, [activeTab, isExpanded, ribbonWidth]);
+  const currentTab = TOOLBAR_TABS.find((t) => t.id === activeTab) ?? TOOLBAR_TABS[0];
 
   const handleButtonClick = (btn: ToolbarButton) => {
     switch (btn.action.type) {
@@ -240,16 +145,11 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         ? `Obsidian ${delimiterStyle === "inline" ? "$" : "$$"}`
         : "LaTeX";
 
-  const renderGroup = (entry: VisibleGroupEntry) => {
-    const { group, isExtra, tabShort } = entry;
+  const renderGroup = (group: ToolbarGroup) => {
     const isDropdownOpen = popover?.type === "dropdown" && popover.groupId === group.id;
 
     return (
-      <div
-        className={`mt-group ${isExtra ? "mt-group-extra" : ""}`}
-        key={group.id}
-        title={`${tabShort} — ${group.label}`}
-      >
+      <div className="mt-group" key={group.id} title={group.label}>
         <div
           className={`mt-group-grid mt-rows-${group.rows}`}
           style={{
@@ -353,27 +253,63 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     );
   };
 
+  const renderFontControls = () => (
+    <div className="mt-group mt-font-controls">
+      <select
+        className="mt-select"
+        aria-label="Math Font"
+        value={fontFamily}
+        onChange={(e) => onFontFamilyChange(e.target.value)}
+      >
+        <option value="KaTeX_Main, serif">— Font (KaTeX) —</option>
+        <option value="Cambria Math, STIX Two Math, serif">Cambria / STIX</option>
+        <option value="Latin Modern Math, serif">Latin Modern</option>
+        <option value="system-ui, sans-serif">Sans-Serif</option>
+      </select>
+
+      <select
+        className="mt-select"
+        aria-label="Font Size"
+        value={fontSize}
+        onChange={(e) => onFontSizeChange(Number(e.target.value))}
+      >
+        <option value={22}>Size: 18pt</option>
+        <option value={28}>Size: 24pt</option>
+        <option value={34}>Size: 30pt</option>
+        <option value={42}>Size: 36pt</option>
+        <option value={52}>Size: 48pt</option>
+      </select>
+    </div>
+  );
+
   return (
     <div className="mt-toolbar-shell" ref={toolbarRef}>
       <div className="mt-top-header">
-        <div className="mt-tabs-row" role="tablist" aria-label="Math symbol categories">
-          {TOOLBAR_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={tab.id === activeTab}
-              className={`mt-tab ${tab.id === activeTab ? "active" : ""}`}
-              title={tab.title}
-              onClick={() => {
-                onTabChange(tab.id);
-                setPopover(null);
-              }}
-            >
-              <span className="mt-tab-icon">{tab.iconText}</span>
-            </button>
-          ))}
-        </div>
+        {!isExpanded ? (
+          <div className="mt-tabs-row" role="tablist" aria-label="Math symbol categories">
+            {TOOLBAR_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={tab.id === activeTab}
+                className={`mt-tab ${tab.id === activeTab ? "active" : ""}`}
+                title={SECTION_LABELS[tab.id]}
+                onClick={() => {
+                  onTabChange(tab.id);
+                  setPopover(null);
+                }}
+              >
+                <span className="mt-tab-icon">{tab.iconText}</span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="mt-expanded-header-title">
+            <LayoutGrid size={14} />
+            <span>Panel completo de símbolos y plantillas</span>
+          </div>
+        )}
 
         <div className="mt-top-utilities">
           <div className="mt-zoom-pill" title="Zoom (Ctrl + / Ctrl - / Ctrl 0 / Ctrl+Rueda)">
@@ -416,52 +352,35 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             }}
             title={
               isExpanded
-                ? "Contraer barra de símbolos"
-                : "Expandir hacia abajo para mostrar todas las pestañas a la vez"
+                ? "Volver a vista contraída por pestañas"
+                : "Expandir hacia abajo mostrando todas las secciones organizadas"
             }
           >
             {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            <span>{isExpanded ? "Contraer" : "Expandir todo"}</span>
+            <span>{isExpanded ? "Vista por pestañas" : "Expandir todo"}</span>
           </button>
         </div>
       </div>
 
       <div className={`mt-ribbon ${isExpanded ? "mt-ribbon-expanded" : ""}`} role="tabpanel">
-        <div
-          className={`mt-ribbon-groups ${isExpanded ? "mt-ribbon-wrap" : ""}`}
-          ref={ribbonBodyRef}
-        >
-          {visibleGroups.map((entry) => renderGroup(entry))}
-
-          {(activeTab === "general" || isExpanded) && (
-            <div className="mt-group mt-font-controls">
-              <select
-                className="mt-select"
-                aria-label="Math Font"
-                value={fontFamily}
-                onChange={(e) => onFontFamilyChange(e.target.value)}
-              >
-                <option value="KaTeX_Main, serif">— Font (KaTeX) —</option>
-                <option value="Cambria Math, STIX Two Math, serif">Cambria / STIX</option>
-                <option value="Latin Modern Math, serif">Latin Modern</option>
-                <option value="system-ui, sans-serif">Sans-Serif</option>
-              </select>
-
-              <select
-                className="mt-select"
-                aria-label="Font Size"
-                value={fontSize}
-                onChange={(e) => onFontSizeChange(Number(e.target.value))}
-              >
-                <option value={22}>Size: 18pt</option>
-                <option value={28}>Size: 24pt</option>
-                <option value={34}>Size: 30pt</option>
-                <option value={42}>Size: 36pt</option>
-                <option value={52}>Size: 48pt</option>
-              </select>
-            </div>
-          )}
-        </div>
+        {!isExpanded ? (
+          <div className="mt-ribbon-groups">
+            {currentTab.groups.map((group) => renderGroup(group))}
+            {activeTab === "general" && renderFontControls()}
+          </div>
+        ) : (
+          <div className="mt-expanded-sections">
+            {TOOLBAR_TABS.map((tab) => (
+              <section className="mt-section-card" key={tab.id}>
+                <div className="mt-section-title">{SECTION_LABELS[tab.id]}</div>
+                <div className="mt-section-body">
+                  {tab.groups.map((group) => renderGroup(group))}
+                  {tab.id === "general" && renderFontControls()}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
 
         <button
           type="button"

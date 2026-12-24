@@ -69,6 +69,17 @@ body,
   flex: 1;
 }
 
+.mt-expanded-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 5px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #314959;
+  letter-spacing: 0.2px;
+}
+
 .mt-top-utilities {
   display: flex;
   align-items: center;
@@ -203,6 +214,8 @@ body,
 
 .mt-ribbon-expanded {
   align-items: flex-start;
+  border-radius: 6px;
+  padding: 6px;
 }
 
 .mt-ribbon-groups {
@@ -216,15 +229,41 @@ body,
   min-width: 0;
 }
 
-.mt-ribbon-wrap {
+.mt-expanded-sections {
+  display: flex;
   flex-wrap: wrap;
-  row-gap: 8px;
+  align-items: stretch;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
   overflow: visible;
 }
 
-.mt-group-extra {
-  background: rgba(255, 255, 255, 0.35);
-  border-radius: 4px;
+.mt-section-card {
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.52);
+  border: 1px solid #b5c6d2;
+  border-radius: 5px;
+  padding: 3px 4px 4px 4px;
+}
+
+.mt-section-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.45px;
+  color: #466071;
+  padding: 0 5px 3px 5px;
+  border-bottom: 1px solid #d2dfe8;
+  margin-bottom: 3px;
+}
+
+.mt-section-body {
+  display: flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 
 .mt-top-copy-square {
@@ -635,7 +674,7 @@ body,
   background: var(--mt-surface);
   border: 1px solid #9bb0be;
   border-radius: 4px;
-  padding: 14px 18px;
+  padding: 10px 14px;
   overflow: auto;
   cursor: text;
   display: flex;
@@ -647,17 +686,17 @@ body,
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
 }
 
 .mt-line-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  border-radius: 5px;
+  gap: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
   border: 1px solid transparent;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.1s ease, border-color 0.1s ease;
 }
 
 .mt-line-row:hover {
@@ -764,7 +803,9 @@ body,
 
 .mt-mathfield {
   width: 100%;
-  min-height: 46px;
+  min-height: 1.15em;
+  line-height: 1.1;
+  padding: 0;
   font-size: var(--mt-font-size, 34px);
   font-family: var(--mt-font-family, KaTeX_Main, serif);
   border: none;
@@ -778,6 +819,15 @@ body,
   --contains-highlight-background-color: #f0f9f4;
   --placeholder-color: #1d8348;
   --placeholder-background-color: #ecfdf3;
+}
+
+.mt-mathfield::part(container) {
+  padding: 0;
+  min-height: 0;
+}
+
+.mt-mathfield::part(content) {
+  padding: 1px 0;
 }
 
 .mt-mathfield::part(virtual-keyboard-toggle),
