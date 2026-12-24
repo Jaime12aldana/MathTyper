@@ -483,7 +483,7 @@ const MathLineRow = ({
         }
       }}
     >
-      {totalLines > 1 && <span className="mt-line-num">{index + 1}</span>}
+      <span className="mt-line-num">{index + 1}</span>
 
       <div ref={hostRef} className="mt-line-host" />
 
