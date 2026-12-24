@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toolbar } from "./components/Toolbar";
-import { MathCanvas, type MathCanvasHandle } from "./components/MathCanvas";
+import { MathCanvas, type LineSelectionRange, type MathCanvasHandle } from "./components/MathCanvas";
 import { ExportBar } from "./components/ExportBar";
 import type {
   DelimiterStyle,
@@ -78,6 +78,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>("general");
   const [lines, setLines] = useState<EquationLine[]>([initialLine]);
   const [activeLineId, setActiveLineId] = useState<string>(initialLine.id);
+  const [selectionRange, setSelectionRange] = useState<LineSelectionRange | null>(null);
 
   const [exportTarget, setExportTarget] = useState<ExportTarget>("notion");
   const [delimiterStyle, setDelimiterStyle] = useState<DelimiterStyle>("inline");
@@ -105,6 +106,8 @@ export const App: React.FC = () => {
   linesRef.current = lines;
   const activeLineIdRef = useRef(activeLineId);
   activeLineIdRef.current = activeLineId;
+  const selectionRangeRef = useRef(selectionRange);
+  selectionRangeRef.current = selectionRange;
 
   const pushSnapshot = useCallback(
     (nextLines: EquationLine[], nextActiveId: string, immediate: boolean) => {
@@ -154,6 +157,7 @@ export const App: React.FC = () => {
     redoStackRef.current.push(current);
     const prev = stack[stack.length - 1];
     const restored = cloneSnapshot(prev.lines, prev.activeLineId);
+    setSelectionRange(null);
     setLines(restored.lines);
     setActiveLineId(restored.activeLineId);
     canvasRef.current?.focusLine(restored.activeLineId, "end");
@@ -165,6 +169,7 @@ export const App: React.FC = () => {
     const next = redoStack.pop()!;
     undoStackRef.current.push(next);
     const restored = cloneSnapshot(next.lines, next.activeLineId);
+    setSelectionRange(null);
     setLines(restored.lines);
     setActiveLineId(restored.activeLineId);
     canvasRef.current?.focusLine(restored.activeLineId, "end");
@@ -270,11 +275,73 @@ export const App: React.FC = () => {
   const handleClearAll = useCallback(() => {
     const fresh = makeLine("");
     const next = [fresh];
+    setSelectionRange(null);
     setLines(next);
     setActiveLineId(fresh.id);
     pushSnapshot(next, fresh.id, true);
     canvasRef.current?.focusLine(fresh.id, "start");
   }, [pushSnapshot]);
+
+  const handleDeleteSelectedLines = useCallback(() => {
+    const range = selectionRangeRef.current;
+    if (!range) return;
+    const start = Math.min(range.anchor, range.focus);
+    const end = Math.max(range.anchor, range.focus);
+    const prev = linesRef.current;
+    const remaining = prev.filter((_, idx) => idx < start || idx > end);
+    const next = remaining.length > 0 ? remaining : [makeLine("")];
+    const target = next[Math.min(start, next.length - 1)];
+
+    setSelectionRange(null);
+    setLines(next);
+    setActiveLineId(target.id);
+    pushSnapshot(next, target.id, true);
+    canvasRef.current?.focusLine(target.id, "end");
+  }, [pushSnapshot]);
+
+  const handleCopySelectedLines = useCallback(async () => {
+    const range = selectionRangeRef.current;
+    if (!range) return;
+    const start = Math.min(range.anchor, range.focus);
+    const end = Math.max(range.anchor, range.focus);
+    const slice = linesRef.current.slice(start, end + 1).map((l) => l.latex);
+    const payload = formatLinesForClipboard(slice, exportTarget, delimiterStyle);
+    if (!payload) return;
+    try {
+      await copyTextToClipboard(payload);
+      const count = slice.filter((l) => l.trim().length > 0).length;
+      showToast(`Copiadas ${count} líneas (${exportTarget === "pure-latex" ? "LaTeX puro" : exportTarget})`);
+    } catch (err) {
+      showToast(`Clipboard error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [delimiterStyle, exportTarget, showToast]);
+
+  const handleCutSelectedLines = useCallback(async () => {
+    await handleCopySelectedLines();
+    handleDeleteSelectedLines();
+  }, [handleCopySelectedLines, handleDeleteSelectedLines]);
+
+  const handleReplaceSelectedLines = useCallback(
+    (newLatexLines: string[]) => {
+      const range = selectionRangeRef.current;
+      if (!range) return;
+      const start = Math.min(range.anchor, range.focus);
+      const end = Math.max(range.anchor, range.focus);
+      const replacements = (newLatexLines.length > 0 ? newLatexLines : [""]).map((l) =>
+        makeLine(l)
+      );
+      const prev = linesRef.current;
+      const next = [...prev.slice(0, start), ...replacements, ...prev.slice(end + 1)];
+      const lastInserted = replacements[replacements.length - 1];
+
+      setSelectionRange(null);
+      setLines(next);
+      setActiveLineId(lastInserted.id);
+      pushSnapshot(next, lastInserted.id, true);
+      canvasRef.current?.focusLine(lastInserted.id, "end");
+    },
+    [pushSnapshot]
+  );
 
   const handleRawLinesTextChange = useCallback(
     (text: string) => {
@@ -464,14 +531,30 @@ export const App: React.FC = () => {
     }
   }, [nonEmptyLineCount, pngOptions, rawLatexLines, recordHistory, showToast]);
 
-  // Global keyboard shortcuts (Undo/Redo, Zoom, Save/Open, Copy/Export)
+  // Global keyboard shortcuts (Undo/Redo, Zoom, Save/Open, Copy/Export, Multi-line Selection)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const key = e.key.toLowerCase();
       const targetEl = e.target as HTMLElement | null;
       const isPlainInput =
         targetEl?.tagName === "INPUT" || targetEl?.tagName === "TEXTAREA";
+
+      if (!isPlainInput && selectionRangeRef.current) {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.key === "Backspace" || e.key === "Delete") {
+            e.preventDefault();
+            handleDeleteSelectedLines();
+            return;
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            setSelectionRange(null);
+            return;
+          }
+        }
+      }
+
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
 
       if (e.shiftKey) {
         if (key === "c") {
@@ -512,6 +595,15 @@ export const App: React.FC = () => {
         } else if (key === "y" && !isPlainInput) {
           e.preventDefault();
           handleRedo();
+        } else if (key === "a" && !isPlainInput && linesRef.current.length > 1) {
+          e.preventDefault();
+          setSelectionRange({ anchor: 0, focus: linesRef.current.length - 1 });
+        } else if (key === "c" && !isPlainInput && selectionRangeRef.current) {
+          e.preventDefault();
+          void handleCopySelectedLines();
+        } else if (key === "x" && !isPlainInput && selectionRangeRef.current) {
+          e.preventDefault();
+          void handleCutSelectedLines();
         }
       }
     };
@@ -520,6 +612,9 @@ export const App: React.FC = () => {
   }, [
     handleCopyPng,
     handleCopyPrimary,
+    handleCopySelectedLines,
+    handleCutSelectedLines,
+    handleDeleteSelectedLines,
     handleExportPng,
     handleExportSvg,
     handleOpenMarkdown,
@@ -559,11 +654,17 @@ export const App: React.FC = () => {
           ref={canvasRef}
           lines={lines}
           activeLineId={activeLineId}
+          selectionRange={selectionRange}
+          onSelectionRangeChange={setSelectionRange}
           onActiveLineChange={setActiveLineId}
           onLineChange={handleLineChange}
           onAddLineAfter={handleAddLineAfter}
           onInsertLinesAfter={handleInsertLinesAfter}
           onRemoveLine={handleRemoveLine}
+          onDeleteSelectedLines={handleDeleteSelectedLines}
+          onCopySelectedLines={handleCopySelectedLines}
+          onCutSelectedLines={handleCutSelectedLines}
+          onReplaceSelectedLines={handleReplaceSelectedLines}
           onClearAll={handleClearAll}
           onUndo={handleUndo}
           onRedo={handleRedo}

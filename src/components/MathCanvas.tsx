@@ -10,6 +10,11 @@ import { parseMultilineLatexInput } from "../utils/latexExport";
 MathfieldElement.fontsDirectory = null;
 MathfieldElement.soundsDirectory = null;
 
+export interface LineSelectionRange {
+  anchor: number;
+  focus: number;
+}
+
 export interface MathCanvasHandle {
   insertLatex: (latex: string) => void;
   runCommand: (cmd: EditorCommand) => void;
@@ -22,11 +27,17 @@ export interface MathCanvasHandle {
 interface MathCanvasProps {
   lines: EquationLine[];
   activeLineId: string;
+  selectionRange: LineSelectionRange | null;
+  onSelectionRangeChange: (range: LineSelectionRange | null) => void;
   onActiveLineChange: (id: string) => void;
   onLineChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
   onInsertLinesAfter: (id: string, extraLines: string[]) => void;
   onRemoveLine: (id: string) => void;
+  onDeleteSelectedLines: () => void;
+  onCopySelectedLines: () => Promise<void>;
+  onCutSelectedLines: () => Promise<void>;
+  onReplaceSelectedLines: (newLatexLines: string[]) => void;
   onClearAll: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -44,6 +55,8 @@ interface MathLineRowProps {
   index: number;
   totalLines: number;
   isActive: boolean;
+  isSelected: boolean;
+  hasMultiSelection: boolean;
   autoItalic: boolean;
   registerField: (id: string, mf: MathfieldElement | null) => void;
   onFieldMounted: (id: string, mf: MathfieldElement) => void;
@@ -52,6 +65,15 @@ interface MathLineRowProps {
   onAddLineAfter: (id: string) => void;
   onInsertLinesAfter: (id: string, extraLines: string[]) => void;
   onRemoveLine: (id: string) => void;
+  onSelectAllLines: (lineId: string) => void;
+  onExtendSelection: (fromIndex: number, delta: -1 | 1) => void;
+  onClearSelection: () => void;
+  onDeleteSelectedLines: () => void;
+  onCopySelectedLines: () => Promise<void>;
+  onCutSelectedLines: () => Promise<void>;
+  onReplaceSelectedLines: (newLatexLines: string[]) => void;
+  onRowPointerDown: (index: number, shiftKey: boolean) => void;
+  onRowPointerEnter: (index: number, buttons: number) => void;
   onMoveOut: (index: number, direction: "forward" | "backward" | "upward" | "downward") => void;
   onCopySingleLine: (latex: string) => void;
   onUndo: () => void;
@@ -130,6 +152,8 @@ const MathLineRow = ({
   index,
   totalLines,
   isActive,
+  isSelected,
+  hasMultiSelection,
   autoItalic,
   registerField,
   onFieldMounted,
@@ -138,6 +162,15 @@ const MathLineRow = ({
   onAddLineAfter,
   onInsertLinesAfter,
   onRemoveLine,
+  onSelectAllLines,
+  onExtendSelection,
+  onClearSelection,
+  onDeleteSelectedLines,
+  onCopySelectedLines,
+  onCutSelectedLines,
+  onReplaceSelectedLines,
+  onRowPointerDown,
+  onRowPointerEnter,
   onMoveOut,
   onCopySingleLine,
   onUndo,
@@ -152,12 +185,20 @@ const MathLineRow = ({
     onAddLineAfter,
     onInsertLinesAfter,
     onRemoveLine,
+    onSelectAllLines,
+    onExtendSelection,
+    onClearSelection,
+    onDeleteSelectedLines,
+    onCopySelectedLines,
+    onCutSelectedLines,
+    onReplaceSelectedLines,
     onMoveOut,
     onFieldMounted,
     onUndo,
     onRedo,
     totalLines,
     index,
+    hasMultiSelection,
   });
   callbacksRef.current = {
     onFocus,
@@ -165,12 +206,20 @@ const MathLineRow = ({
     onAddLineAfter,
     onInsertLinesAfter,
     onRemoveLine,
+    onSelectAllLines,
+    onExtendSelection,
+    onClearSelection,
+    onDeleteSelectedLines,
+    onCopySelectedLines,
+    onCutSelectedLines,
+    onReplaceSelectedLines,
     onMoveOut,
     onFieldMounted,
     onUndo,
     onRedo,
     totalLines,
     index,
+    hasMultiSelection,
   };
 
   useEffect(() => {
@@ -199,8 +248,6 @@ const MathLineRow = ({
       callbacksRef.current.onChange(line.id, mf.getValue("latex-expanded"), false);
     };
 
-    // MathLive emits `beforeinput` with inputType="insertLineBreak" (or data="insertLineBreak"
-    // on WebKitGTK) when Enter/Return is pressed in math/text mode (NEVER during \latex completion).
     const handleBeforeInput = (e: Event) => {
       const inputEvt = e as InputEvent;
       if (
@@ -210,70 +257,133 @@ const MathLineRow = ({
         if (!isCaretInMultilineEnv(mf)) {
           inputEvt.preventDefault();
           mf.blur();
+          callbacksRef.current.onClearSelection();
           callbacksRef.current.onAddLineAfter(line.id);
         }
       }
     };
 
     // Capture-phase listener on host runs BEFORE MathLive's shadow-DOM keydown listener
-    // so Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+Z / Ctrl+Y / Ctrl+Enter / Backspace work reliably on WebKitGTK.
     const handleKeyDownCapture = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+      const cb = callbacksRef.current;
 
       if (mod && !e.altKey) {
+        if (key === "a" && !e.shiftKey) {
+          if (cb.totalLines > 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            cb.onSelectAllLines(line.id);
+            return;
+          }
+          // Single line: let MathLive select all cleanly
+          e.preventDefault();
+          e.stopPropagation();
+          mf.select();
+          return;
+        }
         if (key === "enter") {
           e.preventDefault();
           e.stopPropagation();
           mf.blur();
-          callbacksRef.current.onAddLineAfter(line.id);
+          cb.onClearSelection();
+          cb.onAddLineAfter(line.id);
           return;
         }
         if (key === "z" && !e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
-          callbacksRef.current.onUndo();
+          cb.onUndo();
           return;
         }
         if (key === "y" || (key === "z" && e.shiftKey)) {
           e.preventDefault();
           e.stopPropagation();
-          callbacksRef.current.onRedo();
+          cb.onRedo();
           return;
         }
         if (key === "x" && !e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
-          void cutSelectionFromField(mf, (nextLatex) =>
-            callbacksRef.current.onChange(line.id, nextLatex, true)
-          );
+          if (cb.hasMultiSelection) {
+            void cb.onCutSelectedLines();
+          } else {
+            void cutSelectionFromField(mf, (nextLatex) => cb.onChange(line.id, nextLatex, true));
+          }
           return;
         }
         if (key === "c" && !e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
-          void copySelectionFromField(mf);
+          if (cb.hasMultiSelection) {
+            void cb.onCopySelectedLines();
+          } else {
+            void copySelectionFromField(mf);
+          }
           return;
         }
         if (key === "v" && !e.shiftKey) {
           e.preventDefault();
           e.stopPropagation();
-          void pasteIntoField(
-            mf,
-            line.id,
-            (nextLatex) => callbacksRef.current.onChange(line.id, nextLatex, true),
-            (id, extras) => callbacksRef.current.onInsertLinesAfter(id, extras)
-          );
+          if (cb.hasMultiSelection) {
+            void readTextFromClipboard().then((raw) => {
+              if (!raw) return;
+              const parsed = parseMultilineLatexInput(raw);
+              cb.onReplaceSelectedLines(parsed);
+            });
+          } else {
+            void pasteIntoField(
+              mf,
+              line.id,
+              (nextLatex) => cb.onChange(line.id, nextLatex, true),
+              (id, extras) => cb.onInsertLinesAfter(id, extras)
+            );
+          }
           return;
+        }
+      }
+
+      // Shift+ArrowUp / Shift+ArrowDown extends multi-line selection
+      if (e.shiftKey && !mod && !e.altKey) {
+        if (e.key === "ArrowUp" && cb.index > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onExtendSelection(cb.index, -1);
+          return;
+        }
+        if (e.key === "ArrowDown" && cb.index < cb.totalLines - 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onExtendSelection(cb.index, 1);
+          return;
+        }
+      }
+
+      if (cb.hasMultiSelection) {
+        if (e.key === "Backspace" || e.key === "Delete") {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onDeleteSelectedLines();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onClearSelection();
+          return;
+        }
+        if (!e.shiftKey && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+          cb.onClearSelection();
         }
       }
 
       if (e.key === "Backspace" && !mod && !e.altKey) {
         const currentVal = mf.getValue("latex-expanded").trim();
-        if (currentVal === "" && callbacksRef.current.totalLines > 1) {
+        if (currentVal === "" && cb.totalLines > 1) {
           e.preventDefault();
           e.stopPropagation();
-          callbacksRef.current.onRemoveLine(line.id);
+          cb.onRemoveLine(line.id);
         }
       }
     };
@@ -334,11 +444,20 @@ const MathLineRow = ({
 
   return (
     <div
-      className={`mt-line-row ${isActive ? "active" : ""}`}
+      className={`mt-line-row ${isActive ? "active" : ""} ${isSelected ? "selected" : ""}`}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        onRowPointerDown(index, e.shiftKey);
+      }}
+      onMouseEnter={(e) => {
+        onRowPointerEnter(index, e.buttons);
+      }}
       onClick={(e) => {
         e.stopPropagation();
-        onFocus(line.id);
-        mfRef.current?.focus();
+        if (!e.shiftKey) {
+          onFocus(line.id);
+          mfRef.current?.focus();
+        }
       }}
     >
       {totalLines > 1 && <span className="mt-line-num">{index + 1}</span>}
@@ -384,11 +503,17 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     {
       lines,
       activeLineId,
+      selectionRange,
+      onSelectionRangeChange,
       onActiveLineChange,
       onLineChange,
       onAddLineAfter,
       onInsertLinesAfter,
       onRemoveLine,
+      onDeleteSelectedLines,
+      onCopySelectedLines,
+      onCutSelectedLines,
+      onReplaceSelectedLines,
       onClearAll,
       onUndo,
       onRedo,
@@ -404,10 +529,22 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
   ) => {
     const fieldsMapRef = useRef<Map<string, MathfieldElement>>(new Map());
     const pendingFocusRef = useRef<{ id: string; edge?: "start" | "end" } | null>(null);
+    const dragAnchorRef = useRef<number | null>(null);
+
     const activeLineIdRef = useRef(activeLineId);
     activeLineIdRef.current = activeLineId;
     const linesRef = useRef(lines);
     linesRef.current = lines;
+    const selectionRangeRef = useRef(selectionRange);
+    selectionRangeRef.current = selectionRange;
+
+    useEffect(() => {
+      const clearDrag = () => {
+        dragAnchorRef.current = null;
+      };
+      window.addEventListener("mouseup", clearDrag);
+      return () => window.removeEventListener("mouseup", clearDrag);
+    }, []);
 
     const applyFocusToField = (mf: MathfieldElement, edge?: "start" | "end") => {
       if (!mf.isConnected) return;
@@ -431,7 +568,6 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       if (pendingFocusRef.current?.id === id) {
         const { edge } = pendingFocusRef.current;
         pendingFocusRef.current = null;
-        // Double-tick focus after WebKitGTK mount ensures keyboard focus transfers reliably
         setTimeout(() => applyFocusToField(mf, edge), 15);
       }
     };
@@ -482,8 +618,55 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       }
     };
 
+    const handleSelectAllLines = () => {
+      const count = linesRef.current.length;
+      if (count > 1) {
+        onSelectionRangeChange({ anchor: 0, focus: count - 1 });
+      }
+    };
+
+    const handleExtendSelection = (fromIndex: number, delta: -1 | 1) => {
+      const count = linesRef.current.length;
+      const current = selectionRangeRef.current;
+      const anchor = current ? current.anchor : fromIndex;
+      const baseFocus = current ? current.focus : fromIndex;
+      const nextFocus = Math.max(0, Math.min(count - 1, baseFocus + delta));
+      onSelectionRangeChange({ anchor, focus: nextFocus });
+      const targetLine = linesRef.current[nextFocus];
+      if (targetLine) {
+        onActiveLineChange(targetLine.id);
+        focusLine(targetLine.id);
+      }
+    };
+
+    const handleRowPointerDown = (index: number, shiftKey: boolean) => {
+      if (shiftKey && linesRef.current.length > 1) {
+        const activeIdx = Math.max(
+          0,
+          linesRef.current.findIndex((l) => l.id === activeLineIdRef.current)
+        );
+        const anchor = selectionRangeRef.current?.anchor ?? activeIdx;
+        onSelectionRangeChange({ anchor, focus: index });
+        return;
+      }
+      dragAnchorRef.current = index;
+      if (selectionRangeRef.current) {
+        onSelectionRangeChange(null);
+      }
+    };
+
+    const handleRowPointerEnter = (index: number, buttons: number) => {
+      if (buttons !== 1 || dragAnchorRef.current === null) return;
+      if (index !== dragAnchorRef.current) {
+        onSelectionRangeChange({ anchor: dragAnchorRef.current, focus: index });
+      }
+    };
+
     useImperativeHandle(ref, () => ({
       insertLatex: (latex: string) => {
+        if (selectionRangeRef.current) {
+          onSelectionRangeChange(null);
+        }
         const active = getActiveField();
         if (!active) return;
         active.mf.focus();
@@ -500,6 +683,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
 
       runCommand: (cmd: EditorCommand) => {
         if (cmd === "clear") {
+          onSelectionRangeChange(null);
           onClearAll();
           return;
         }
@@ -513,6 +697,14 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
         }
         if (cmd === "toggleAutoItalic") {
           onToggleAutoItalic();
+          return;
+        }
+        if (cmd === "copy" && selectionRangeRef.current) {
+          void onCopySelectedLines();
+          return;
+        }
+        if (cmd === "cut" && selectionRangeRef.current) {
+          void onCutSelectedLines();
           return;
         }
         const active = getActiveField();
@@ -595,6 +787,9 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
 
     const lastLineId = lines[lines.length - 1]?.id;
     const effectiveFontSize = Math.round((fontSize * zoom) / 100);
+    const selStart = selectionRange ? Math.min(selectionRange.anchor, selectionRange.focus) : -1;
+    const selEnd = selectionRange ? Math.max(selectionRange.anchor, selectionRange.focus) : -1;
+    const hasMultiSelection = selectionRange !== null;
 
     return (
       <div
@@ -606,6 +801,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
           }
         }}
         onClick={() => {
+          onSelectionRangeChange(null);
           if (lastLineId) {
             onActiveLineChange(lastLineId);
             focusLine(lastLineId);
@@ -624,6 +820,8 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               index={index}
               totalLines={lines.length}
               isActive={line.id === activeLineId}
+              isSelected={hasMultiSelection && index >= selStart && index <= selEnd}
+              hasMultiSelection={hasMultiSelection}
               autoItalic={autoItalic}
               registerField={registerField}
               onFieldMounted={handleFieldMounted}
@@ -632,6 +830,15 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               onAddLineAfter={onAddLineAfter}
               onInsertLinesAfter={onInsertLinesAfter}
               onRemoveLine={onRemoveLine}
+              onSelectAllLines={handleSelectAllLines}
+              onExtendSelection={handleExtendSelection}
+              onClearSelection={() => onSelectionRangeChange(null)}
+              onDeleteSelectedLines={onDeleteSelectedLines}
+              onCopySelectedLines={onCopySelectedLines}
+              onCutSelectedLines={onCutSelectedLines}
+              onReplaceSelectedLines={onReplaceSelectedLines}
+              onRowPointerDown={handleRowPointerDown}
+              onRowPointerEnter={handleRowPointerEnter}
               onMoveOut={handleMoveOut}
               onCopySingleLine={onCopySingleLine}
               onUndo={onUndo}
@@ -646,6 +853,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               onMouseDown={(e) => e.preventDefault()}
               onClick={(e) => {
                 e.stopPropagation();
+                onSelectionRangeChange(null);
                 if (lastLineId) onAddLineAfter(lastLineId);
               }}
               title="Añadir nueva línea de ecuación (Enter o Ctrl+Enter)"
@@ -654,6 +862,12 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               <span>Nueva línea</span>
               <kbd>Enter</kbd>
             </button>
+
+            {hasMultiSelection && (
+              <span className="mt-selection-pill">
+                {selEnd - selStart + 1} líneas seleccionadas (Ctrl+C / Ctrl+X / Supr)
+              </span>
+            )}
           </div>
         </div>
       </div>
