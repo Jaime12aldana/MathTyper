@@ -16,20 +16,22 @@ Built with **Tauri v2 (Rust)**, **React**, **TypeScript**, **MathLive**, and **M
   7. **Fences & Accents**: Auto-sizing fences, stretchy accents, top accents, enclosures (`\boxed`, circle), cancellations (`\cancel`, `\bcancel`, `\xcancel`).
   8. **Big Operators**: Summations, products, big unions/intersections, and limits positioning.
   9. **Calculus**: Definite/indefinite integrals, differentials & partial derivatives, limits, vector calculus (`\nabla`), multiple & contour integrals, trig/inverse-trig & log functions.
-- **Instant Clipboard Export**:
-  - **LaTeX** (clean standard LaTeX ready to paste into **Notion**, **LibreOffice Math**, or **Microsoft 365 Word**).
-  - **Inline (`$...$`)** and **Block (`$$...$$`)** Markdown/LaTeX.
-  - **MathML** for direct rich equation pasting into MS Word and LibreOffice.
+- **Multi-Line Equation Editor & Smart Clipboard Export**:
+  - Write multiple equation lines (`Enter` / `Ctrl+Enter` to add a new line, `Backspace` on an empty line to remove it, arrow keys to move seamlessly across lines).
+  - **Notion** preset: wraps each line in `$...$` (inline) or `$$...$$` (block) separated by a **blank line** (`\n\n`) so Notion parses every line as an equation.
+  - **Obsidian** preset: wraps each line in `$...$` (inline) or `$$...$$` (block) with **no blank line** (`\n`) between formulas.
+  - **LaTeX puro** preset: clean standard LaTeX without `$` delimiters (plus quick per-line copy buttons).
 - **Offline Vector & Raster Export**:
-  - **Copy SVG** / **Export SVG** — 100% standalone path-based SVG (no external fonts required).
+  - **Copy SVG** / **Export SVG** — 100% standalone path-based SVG (supports single and stacked multi-line equations, no external fonts required).
   - **Export PNG** — configurable `2x` / `3x` / `4x` DPI scaling with transparent or white background.
-- **Bidirectional LaTeX Bar & Recent History**: Edit visually or type/paste LaTeX directly, and recall recent equations anytime.
+- **Bidirectional Multi-Line LaTeX Bar & Recent History**: Edit visually or paste multi-line LaTeX / Notion / Obsidian formulas directly, and recall recent equations anytime.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl + Shift + C` | Copy formula in the selected clipboard format (LaTeX / MathML) |
+| `Enter` / `Ctrl + Enter` | Add a new equation line below |
+| `Ctrl + Shift + C` | Copy formula(s) in the selected target format (Notion / Obsidian / LaTeX puro) |
 | `Ctrl + Shift + S` | Export standalone `.svg` |
 | `Ctrl + Shift + P` | Export high-DPI `.png` |
 | `Ctrl + Z` / `Ctrl + Y` | Undo / Redo |

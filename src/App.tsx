@@ -1,21 +1,24 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toolbar } from "./components/Toolbar";
 import { MathCanvas, type MathCanvasHandle } from "./components/MathCanvas";
 import { ExportBar } from "./components/ExportBar";
 import type {
-  CopyFormat,
+  DelimiterStyle,
   EditorCommand,
   EquationHistoryItem,
+  EquationLine,
+  ExportTarget,
   MatrixKind,
   PngExportOptions,
   TabId,
 } from "./types/math";
 import {
   buildMatrixLatex,
-  formatForClipboard,
+  formatLinesForClipboard,
   latexToPngBytes,
   latexToStandaloneSvg,
   normalizeLatexForExport,
+  parseMultilineLatexInput,
 } from "./utils/latexExport";
 import {
   copyTextToClipboard,
@@ -23,23 +26,36 @@ import {
   saveTextWithDialog,
 } from "./utils/nativeBridge";
 
-const HISTORY_STORAGE_KEY = "mathtyper.history.v1";
+const HISTORY_STORAGE_KEY = "mathtyper.history.v2";
+
+let lineSeq = 1;
+function makeLine(latex = ""): EquationLine {
+  lineSeq += 1;
+  return { id: `line-${lineSeq}`, latex };
+}
 
 function loadHistory(): EquationHistoryItem[] {
   try {
     const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 30) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && Array.isArray(item.lines))
+      .slice(0, 30);
   } catch {
     return [];
   }
 }
 
 export const App: React.FC = () => {
+  const initialLine = useMemo(() => makeLine(""), []);
   const [activeTab, setActiveTab] = useState<TabId>("general");
-  const [latex, setLatex] = useState<string>("");
-  const [copyFormat, setCopyFormat] = useState<CopyFormat>("latex");
+  const [lines, setLines] = useState<EquationLine[]>([initialLine]);
+  const [activeLineId, setActiveLineId] = useState<string>(initialLine.id);
+
+  const [exportTarget, setExportTarget] = useState<ExportTarget>("notion");
+  const [delimiterStyle, setDelimiterStyle] = useState<DelimiterStyle>("inline");
   const [autoItalic, setAutoItalic] = useState<boolean>(true);
   const [fontFamily, setFontFamily] = useState<string>("KaTeX_Main, serif");
   const [fontSize, setFontSize] = useState<number>(34);
@@ -64,13 +80,24 @@ export const App: React.FC = () => {
     }, 2400);
   }, []);
 
-  const recordHistory = useCallback((rawLatex: string) => {
-    const cleaned = normalizeLatexForExport(rawLatex);
-    if (!cleaned) return;
+  const rawLatexLines = useMemo(() => lines.map((l) => l.latex), [lines]);
+  const rawLinesText = useMemo(() => rawLatexLines.join("\n"), [rawLatexLines]);
+  const nonEmptyLineCount = useMemo(
+    () => rawLatexLines.filter((l) => l.trim().length > 0).length,
+    [rawLatexLines]
+  );
+
+  const recordHistory = useCallback((sourceLines: string[]) => {
+    const cleaned = sourceLines
+      .map((l) => normalizeLatexForExport(l))
+      .filter((l) => l.length > 0);
+    if (cleaned.length === 0) return;
+
+    const signature = cleaned.join("\n");
     setHistory((prev) => {
-      const filtered = prev.filter((item) => item.latex !== cleaned);
+      const filtered = prev.filter((item) => item.lines.join("\n") !== signature);
       const next: EquationHistoryItem[] = [
-        { id: `${Date.now()}`, latex: cleaned, timestamp: Date.now() },
+        { id: `${Date.now()}`, lines: cleaned, timestamp: Date.now() },
         ...filtered,
       ].slice(0, 30);
       try {
@@ -80,6 +107,63 @@ export const App: React.FC = () => {
       }
       return next;
     });
+  }, []);
+
+  const handleLineChange = useCallback((id: string, latex: string) => {
+    setLines((prev) => prev.map((line) => (line.id === id ? { ...line, latex } : line)));
+  }, []);
+
+  const handleAddLineAfter = useCallback((id: string) => {
+    const newLine = makeLine("");
+    setLines((prev) => {
+      const idx = prev.findIndex((l) => l.id === id);
+      if (idx === -1) return [...prev, newLine];
+      const next = [...prev];
+      next.splice(idx + 1, 0, newLine);
+      return next;
+    });
+    setActiveLineId(newLine.id);
+    canvasRef.current?.focusLine(newLine.id, "start");
+  }, []);
+
+  const handleRemoveLine = useCallback((id: string) => {
+    setLines((prev) => {
+      if (prev.length <= 1) return prev;
+      const idx = prev.findIndex((l) => l.id === id);
+      if (idx === -1) return prev;
+      const next = prev.filter((l) => l.id !== id);
+      const fallback = next[Math.max(0, idx - 1)];
+      setActiveLineId(fallback.id);
+      canvasRef.current?.focusLine(fallback.id, "end");
+      return next;
+    });
+  }, []);
+
+  const handleClearAll = useCallback(() => {
+    const fresh = makeLine("");
+    setLines([fresh]);
+    setActiveLineId(fresh.id);
+    canvasRef.current?.focusLine(fresh.id, "start");
+  }, []);
+
+  const handleRawLinesTextChange = useCallback((text: string) => {
+    const parsed = parseMultilineLatexInput(text);
+    setLines((prev) => {
+      const next = parsed.map((latex, idx) =>
+        prev[idx] ? { ...prev[idx], latex } : makeLine(latex)
+      );
+      if (!next.some((l) => l.id === activeLineId) && next[0]) {
+        setActiveLineId(next[0].id);
+      }
+      return next;
+    });
+  }, [activeLineId]);
+
+  const handleLoadHistory = useCallback((savedLines: string[]) => {
+    const restored = (savedLines.length > 0 ? savedLines : [""]).map((l) => makeLine(l));
+    setLines(restored);
+    setActiveLineId(restored[0].id);
+    canvasRef.current?.focusLine(restored[0].id, "end");
   }, []);
 
   const handleInsertLatex = useCallback((snippet: string) => {
@@ -103,57 +187,76 @@ export const App: React.FC = () => {
     canvasRef.current?.applyBackgroundColor(hex);
   }, []);
 
+  const handleCopySingleLine = useCallback(
+    async (lineLatex: string) => {
+      const payload = normalizeLatexForExport(lineLatex);
+      if (!payload) return;
+      try {
+        await copyTextToClipboard(payload);
+        showToast("Línea copiada (LaTeX puro)");
+      } catch (err) {
+        showToast(`Clipboard error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    [showToast]
+  );
+
   const handleCopyPrimary = useCallback(async () => {
-    const payload = formatForClipboard(latex, copyFormat);
+    const payload = formatLinesForClipboard(rawLatexLines, exportTarget, delimiterStyle);
     if (!payload) return;
     try {
       await copyTextToClipboard(payload);
-      recordHistory(latex);
-      const label =
-        copyFormat === "latex"
-          ? "LaTeX copied to clipboard"
-          : copyFormat === "mathml"
-            ? "MathML copied to clipboard"
-            : `Formatted ${copyFormat} LaTeX copied`;
-      showToast(label);
+      recordHistory(rawLatexLines);
+      const countText = nonEmptyLineCount > 1 ? ` (${nonEmptyLineCount} líneas)` : "";
+      if (exportTarget === "notion") {
+        showToast(
+          `Copiado para Notion (${delimiterStyle === "inline" ? "$...$" : "$$...$$"})${countText}`
+        );
+      } else if (exportTarget === "obsidian") {
+        showToast(
+          `Copiado para Obsidian (${delimiterStyle === "inline" ? "$...$" : "$$...$$"})${countText}`
+        );
+      } else {
+        showToast(`LaTeX puro copiado${countText}`);
+      }
     } catch (err) {
       showToast(`Clipboard error: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [copyFormat, latex, recordHistory, showToast]);
+  }, [delimiterStyle, exportTarget, nonEmptyLineCount, rawLatexLines, recordHistory, showToast]);
 
   const handleCopySvg = useCallback(async () => {
-    if (!latex.trim()) return;
+    if (nonEmptyLineCount === 0) return;
     try {
-      const { svg } = latexToStandaloneSvg(latex, { paddingPx: 12 });
+      const { svg } = latexToStandaloneSvg(rawLatexLines, { paddingPx: 12 });
       await copyTextToClipboard(svg);
-      recordHistory(latex);
+      recordHistory(rawLatexLines);
       showToast("Standalone SVG copied to clipboard");
     } catch (err) {
       showToast(`SVG error: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [latex, recordHistory, showToast]);
+  }, [nonEmptyLineCount, rawLatexLines, recordHistory, showToast]);
 
   const handleExportSvg = useCallback(async () => {
-    if (!latex.trim()) return;
+    if (nonEmptyLineCount === 0) return;
     try {
-      const { svg } = latexToStandaloneSvg(latex, {
+      const { svg } = latexToStandaloneSvg(rawLatexLines, {
         paddingPx: pngOptions.padding,
         background: pngOptions.background,
       });
       const saved = await saveTextWithDialog(svg, "equation.svg", "svg", "SVG Image");
       if (saved) {
-        recordHistory(latex);
+        recordHistory(rawLatexLines);
         showToast("Saved SVG file");
       }
     } catch (err) {
       showToast(`Export SVG failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [latex, pngOptions.background, pngOptions.padding, recordHistory, showToast]);
+  }, [nonEmptyLineCount, pngOptions.background, pngOptions.padding, rawLatexLines, recordHistory, showToast]);
 
   const handleExportPng = useCallback(async () => {
-    if (!latex.trim()) return;
+    if (nonEmptyLineCount === 0) return;
     try {
-      const { bytes, width, height } = await latexToPngBytes(latex, pngOptions);
+      const { bytes, width, height } = await latexToPngBytes(rawLatexLines, pngOptions);
       const saved = await saveBinaryWithDialog(
         bytes,
         "equation.png",
@@ -162,13 +265,13 @@ export const App: React.FC = () => {
         "image/png"
       );
       if (saved) {
-        recordHistory(latex);
+        recordHistory(rawLatexLines);
         showToast(`Saved PNG (${width}×${height}px)`);
       }
     } catch (err) {
       showToast(`Export PNG failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [latex, pngOptions, recordHistory, showToast]);
+  }, [nonEmptyLineCount, pngOptions, rawLatexLines, recordHistory, showToast]);
 
   // Global keyboard shortcuts for rapid workflow
   useEffect(() => {
@@ -211,8 +314,14 @@ export const App: React.FC = () => {
       <main className="mt-workspace">
         <MathCanvas
           ref={canvasRef}
-          value={latex}
-          onChange={setLatex}
+          lines={lines}
+          activeLineId={activeLineId}
+          onActiveLineChange={setActiveLineId}
+          onLineChange={handleLineChange}
+          onAddLineAfter={handleAddLineAfter}
+          onRemoveLine={handleRemoveLine}
+          onClearAll={handleClearAll}
+          onCopySingleLine={handleCopySingleLine}
           fontSize={fontSize}
           fontFamily={fontFamily}
           autoItalic={autoItalic}
@@ -221,10 +330,13 @@ export const App: React.FC = () => {
       </main>
 
       <ExportBar
-        latex={latex}
-        onLatexChange={setLatex}
-        copyFormat={copyFormat}
-        onCopyFormatChange={setCopyFormat}
+        rawLinesText={rawLinesText}
+        nonEmptyLineCount={nonEmptyLineCount}
+        onRawLinesTextChange={handleRawLinesTextChange}
+        exportTarget={exportTarget}
+        onExportTargetChange={setExportTarget}
+        delimiterStyle={delimiterStyle}
+        onDelimiterStyleChange={setDelimiterStyle}
         onCopyPrimary={handleCopyPrimary}
         onCopySvg={handleCopySvg}
         onExportSvg={handleExportSvg}
@@ -232,7 +344,7 @@ export const App: React.FC = () => {
         pngOptions={pngOptions}
         onPngOptionsChange={setPngOptions}
         history={history}
-        onLoadHistory={(eq) => canvasRef.current?.setLatex(eq)}
+        onLoadHistory={handleLoadHistory}
         onClearHistory={() => {
           setHistory([]);
           localStorage.removeItem(HISTORY_STORAGE_KEY);

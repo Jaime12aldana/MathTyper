@@ -4,9 +4,7 @@ import { SVG } from "mathjax-full/js/output/svg.js";
 import { liteAdaptor } from "mathjax-full/js/adaptors/liteAdaptor.js";
 import { RegisterHTMLHandler } from "mathjax-full/js/handlers/html.js";
 import { AllPackages } from "mathjax-full/js/input/tex/AllPackages.js";
-import { SerializedMmlVisitor } from "mathjax-full/js/core/MmlTree/SerializedMmlVisitor.js";
-import { STATE } from "mathjax-full/js/core/MathItem.js";
-import type { CopyFormat, PngExportOptions } from "../types/math";
+import type { DelimiterStyle, ExportTarget, PngExportOptions } from "../types/math";
 
 const adaptor = liteAdaptor();
 RegisterHTMLHandler(adaptor);
@@ -24,11 +22,9 @@ const mathDocument = mathjax.document("", {
   OutputJax: svgOutput,
 });
 
-const mmlVisitor = new SerializedMmlVisitor();
-
 /**
  * Clean MathLive-specific placeholder / helper macros into portable standard LaTeX
- * compatible with Notion (KaTeX), LibreOffice Math, and Microsoft 365 Word.
+ * compatible with Notion (KaTeX), Obsidian (MathJax), LibreOffice, and MS Word.
  */
 export function normalizeLatexForExport(raw: string): string {
   return raw
@@ -41,44 +37,93 @@ export function normalizeLatexForExport(raw: string): string {
     .trim();
 }
 
-export function latexToMathML(rawLatex: string): string {
-  const latex = normalizeLatexForExport(rawLatex);
-  if (!latex) return "";
-  try {
-    const mmlNode = mathDocument.convert(latex, {
-      display: true,
-      end: STATE.CONVERT,
-    });
-    return mmlVisitor.visitTree(mmlNode);
-  } catch {
-    return `<math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>${escapeXml(latex)}</mtext></math>`;
-  }
-}
+/**
+ * Formats one or more equation lines according to the chosen target & delimiter style:
+ * - Notion + inline:   $eq1$\n\n$eq2$       (blank line between formulas)
+ * - Notion + block:    $$\neq1\n$$\n\n$$\neq2\n$$
+ * - Obsidian + inline: $eq1$\n$eq2$         (no blank line between formulas)
+ * - Obsidian + block:  $$\neq1\n$$\n$$\neq2\n$$
+ * - LaTeX puro:        eq1\neq2             (no delimiters)
+ */
+export function formatLinesForClipboard(
+  rawLines: string[],
+  target: ExportTarget,
+  delimiter: DelimiterStyle
+): string {
+  const cleaned = rawLines
+    .map((line) => normalizeLatexForExport(line))
+    .filter((line) => line.length > 0);
 
-export function formatForClipboard(rawLatex: string, format: CopyFormat): string {
-  const latex = normalizeLatexForExport(rawLatex);
-  if (!latex) return "";
-  switch (format) {
-    case "latex":
-      return latex;
-    case "inline":
-      return `$${latex}$`;
-    case "block":
-      return `$$\n${latex}\n$$`;
-    case "mathml":
-      return latexToMathML(latex);
+  if (cleaned.length === 0) return "";
+
+  if (target === "pure-latex") {
+    return cleaned.join("\n");
   }
+
+  const separator = target === "notion" ? "\n\n" : "\n";
+
+  if (delimiter === "inline") {
+    return cleaned.map((line) => `$${line}$`).join(separator);
+  }
+
+  return cleaned.map((line) => `$$\n${line}\n$$`).join(separator);
 }
 
 /**
- * Converts a LaTeX string to a standalone, font-independent SVG string
+ * Parses raw or formatted multi-line text pasted into the LaTeX textarea
+ * back into clean equation lines (handles Notion blank-line format, Obsidian
+ * `$...$` lines, `$$...$$` blocks, and plain multi-line LaTeX).
+ */
+export function parseMultilineLatexInput(rawInput: string): string[] {
+  const normalized = rawInput.replace(/\r\n?/g, "\n");
+  if (normalized.trim() === "") return [""];
+
+  // Handle multi-line $$ ... $$ blocks first
+  const blockMatches = [...normalized.matchAll(/\$\$([\s\S]*?)\$\$/g)];
+  if (blockMatches.length > 0 && normalized.replace(/\$\$[\s\S]*?\$\$/g, "").trim() === "") {
+    return blockMatches.map((m) => m[1].trim());
+  }
+
+  const rawLines = normalized.split("\n");
+  // Check if the user pasted $-wrapped lines (e.g. from Notion or Obsidian)
+  const nonEmpty = rawLines.filter((l) => l.trim().length > 0);
+  const allDollarWrapped =
+    nonEmpty.length > 0 && nonEmpty.every((l) => /^\$[\s\S]+\$$/.test(l.trim()));
+
+  if (allDollarWrapped) {
+    return nonEmpty.map((l) => l.trim().replace(/^\$\s*/, "").replace(/\s*\$$/, ""));
+  }
+
+  return rawLines;
+}
+
+/**
+ * Combines multiple equation lines into a single MathJax-renderable LaTeX expression
+ * for standalone SVG / PNG export.
+ */
+export function combineLinesForRender(rawLines: string[]): string {
+  const cleaned = rawLines
+    .map((line) => normalizeLatexForExport(line))
+    .filter((line) => line.length > 0);
+
+  if (cleaned.length === 0) return "";
+  if (cleaned.length === 1) return cleaned[0];
+
+  return `\\begin{array}{l}\n${cleaned.join(" \\\\[0.55em]\n")}\n\\end{array}`;
+}
+
+/**
+ * Converts one or more LaTeX lines to a standalone, font-independent SVG string
  * where all glyphs are vector paths (works offline in Inkscape, Word, LibreOffice, browsers).
  */
 export function latexToStandaloneSvg(
-  rawLatex: string,
+  rawLines: string | string[],
   options: { color?: string; paddingPx?: number; background?: "transparent" | "white" } = {}
 ): { svg: string; widthPx: number; heightPx: number } {
-  const latex = normalizeLatexForExport(rawLatex);
+  const latex = Array.isArray(rawLines)
+    ? combineLinesForRender(rawLines)
+    : normalizeLatexForExport(rawLines);
+
   if (!latex) {
     throw new Error("Equation is empty");
   }
@@ -100,9 +145,8 @@ export function latexToStandaloneSvg(
     throw new Error("Failed to render SVG from LaTeX");
   }
 
-  let svgEl = svgMatch[0];
+  const svgEl = svgMatch[0];
 
-  // Extract width/height in ex units and convert to crisp px (1ex ≈ 8.5px at 16px base)
   const exToPx = 10;
   const widthMatch = svgEl.match(/\bwidth="([\d.]+)ex"/);
   const heightMatch = svgEl.match(/\bheight="([\d.]+)ex"/);
@@ -113,7 +157,6 @@ export function latexToStandaloneSvg(
   const totalWidth = Math.max(24, rawWidthPx + paddingPx * 2);
   const totalHeight = Math.max(24, rawHeightPx + paddingPx * 2);
 
-  // Extract inner content of MathJax's <svg>
   const innerContent = svgEl
     .replace(/^<svg[^>]*>/, "")
     .replace(/<\/svg>$/, "")
@@ -145,10 +188,10 @@ export function latexToStandaloneSvg(
  * and returns a PNG Uint8Array + Blob.
  */
 export async function latexToPngBytes(
-  rawLatex: string,
+  rawLines: string | string[],
   options: PngExportOptions
 ): Promise<{ bytes: Uint8Array; blob: Blob; width: number; height: number }> {
-  const { svg, widthPx, heightPx } = latexToStandaloneSvg(rawLatex, {
+  const { svg, widthPx, heightPx } = latexToStandaloneSvg(rawLines, {
     paddingPx: options.padding,
     background: options.background,
   });
@@ -211,12 +254,4 @@ export function buildMatrixLatex(
   const rowStr = Array.from({ length: cols }, () => "#?").join(" & ");
   const body = Array.from({ length: rows }, () => rowStr).join(" \\\\ ");
   return `\\begin{${kind}} ${body} \\end{${kind}}`;
-}
-
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }

@@ -9,13 +9,21 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import type { CopyFormat, EquationHistoryItem, PngExportOptions } from "../types/math";
+import type {
+  DelimiterStyle,
+  EquationHistoryItem,
+  ExportTarget,
+  PngExportOptions,
+} from "../types/math";
 
 interface ExportBarProps {
-  latex: string;
-  onLatexChange: (latex: string) => void;
-  copyFormat: CopyFormat;
-  onCopyFormatChange: (fmt: CopyFormat) => void;
+  rawLinesText: string;
+  nonEmptyLineCount: number;
+  onRawLinesTextChange: (text: string) => void;
+  exportTarget: ExportTarget;
+  onExportTargetChange: (target: ExportTarget) => void;
+  delimiterStyle: DelimiterStyle;
+  onDelimiterStyleChange: (style: DelimiterStyle) => void;
   onCopyPrimary: () => Promise<void>;
   onCopySvg: () => Promise<void>;
   onExportSvg: () => Promise<void>;
@@ -23,23 +31,30 @@ interface ExportBarProps {
   pngOptions: PngExportOptions;
   onPngOptionsChange: (opts: PngExportOptions) => void;
   history: EquationHistoryItem[];
-  onLoadHistory: (latex: string) => void;
+  onLoadHistory: (lines: string[]) => void;
   onClearHistory: () => void;
   statusMessage: string | null;
 }
 
-const FORMAT_OPTIONS: { id: CopyFormat; label: string; hint: string }[] = [
-  { id: "latex", label: "LaTeX", hint: "Notion / Word / LibreOffice" },
-  { id: "inline", label: "$...$", hint: "Inline Markdown / LaTeX" },
-  { id: "block", label: "$$...$$", hint: "Display block LaTeX" },
-  { id: "mathml", label: "MathML", hint: "Native paste into MS Word / LibreOffice" },
+const TARGET_OPTIONS: { id: ExportTarget; label: string; hint: string }[] = [
+  { id: "notion", label: "Notion", hint: "Con línea en blanco entre fórmulas" },
+  { id: "obsidian", label: "Obsidian", hint: "Sin línea en blanco entre fórmulas" },
+  { id: "pure-latex", label: "LaTeX puro", hint: "Sin delimitadores $" },
+];
+
+const DELIMITER_OPTIONS: { id: DelimiterStyle; label: string; title: string }[] = [
+  { id: "inline", label: "$...$", title: "Ecuación en línea ($...$)" },
+  { id: "block", label: "$$...$$", title: "Bloque de ecuación ($$...$$)" },
 ];
 
 export const ExportBar: React.FC<ExportBarProps> = ({
-  latex,
-  onLatexChange,
-  copyFormat,
-  onCopyFormatChange,
+  rawLinesText,
+  nonEmptyLineCount,
+  onRawLinesTextChange,
+  exportTarget,
+  onExportTargetChange,
+  delimiterStyle,
+  onDelimiterStyleChange,
   onCopyPrimary,
   onCopySvg,
   onExportSvg,
@@ -55,13 +70,23 @@ export const ExportBar: React.FC<ExportBarProps> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [justCopied, setJustCopied] = useState(false);
 
+  const hasContent = nonEmptyLineCount > 0;
+  const lineCount = Math.max(1, rawLinesText.split("\n").length);
+  const textareaRows = Math.min(4, Math.max(1, lineCount));
+
   const handleCopyClick = async () => {
     await onCopyPrimary();
     setJustCopied(true);
     setTimeout(() => setJustCopied(false), 1400);
   };
 
-  const activeHint = FORMAT_OPTIONS.find((f) => f.id === copyFormat)?.hint ?? "";
+  const targetMeta = TARGET_OPTIONS.find((t) => t.id === exportTarget);
+  const copyButtonLabel =
+    exportTarget === "notion"
+      ? "Copy Notion"
+      : exportTarget === "obsidian"
+        ? "Copy Obsidian"
+        : "Copy LaTeX";
 
   return (
     <div className="mt-export-dock">
@@ -92,11 +117,11 @@ export const ExportBar: React.FC<ExportBarProps> = ({
                   type="button"
                   className="mt-history-item"
                   onClick={() => {
-                    onLoadHistory(item.latex);
+                    onLoadHistory(item.lines);
                     setShowHistory(false);
                   }}
                 >
-                  <code>{item.latex}</code>
+                  <code>{item.lines.join("  ⏎  ")}</code>
                 </button>
               ))}
             </div>
@@ -108,35 +133,55 @@ export const ExportBar: React.FC<ExportBarProps> = ({
         <div className="mt-latex-label">
           <Code2 size={14} />
           <span>LaTeX</span>
+          {nonEmptyLineCount > 1 && <span className="mt-line-badge">{nonEmptyLineCount}L</span>}
         </div>
-        <input
-          type="text"
-          className="mt-latex-input"
-          value={latex}
-          onChange={(e) => onLatexChange(e.target.value)}
-          placeholder="Type visually above or paste LaTeX here (e.g. \frac{-b \pm \sqrt{b^2-4ac}}{2a})"
+        <textarea
+          rows={textareaRows}
+          className="mt-latex-textarea"
+          value={rawLinesText}
+          onChange={(e) => onRawLinesTextChange(e.target.value)}
+          placeholder="Escribe visualmente arriba (Enter = nueva línea) o pega fórmulas LaTeX / Notion / Obsidian aquí..."
           spellCheck={false}
         />
       </div>
 
       <div className="mt-actions-row">
         <div className="mt-format-group">
-          <div className="mt-segmented" role="radiogroup" aria-label="Clipboard format">
-            {FORMAT_OPTIONS.map((opt) => (
+          <div className="mt-segmented" role="radiogroup" aria-label="Target format">
+            {TARGET_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 role="radio"
-                aria-checked={copyFormat === opt.id}
-                className={`mt-seg-btn ${copyFormat === opt.id ? "active" : ""}`}
+                aria-checked={exportTarget === opt.id}
+                className={`mt-seg-btn ${exportTarget === opt.id ? "active" : ""}`}
                 title={opt.hint}
-                onClick={() => onCopyFormatChange(opt.id)}
+                onClick={() => onExportTargetChange(opt.id)}
               >
                 {opt.label}
               </button>
             ))}
           </div>
-          <span className="mt-format-hint">{activeHint}</span>
+
+          {exportTarget !== "pure-latex" && (
+            <div className="mt-segmented" role="radiogroup" aria-label="Math delimiters">
+              {DELIMITER_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={delimiterStyle === opt.id}
+                  className={`mt-seg-btn ${delimiterStyle === opt.id ? "active" : ""}`}
+                  title={opt.title}
+                  onClick={() => onDelimiterStyleChange(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <span className="mt-format-hint">{targetMeta?.hint}</span>
         </div>
 
         <div className="mt-export-buttons">
@@ -154,7 +199,7 @@ export const ExportBar: React.FC<ExportBarProps> = ({
             type="button"
             className="mt-action-btn mt-btn-secondary"
             onClick={onCopySvg}
-            disabled={!latex.trim()}
+            disabled={!hasContent}
             title="Copy standalone vector SVG markup to clipboard"
           >
             <FileCode2 size={15} />
@@ -165,7 +210,7 @@ export const ExportBar: React.FC<ExportBarProps> = ({
             type="button"
             className="mt-action-btn mt-btn-secondary"
             onClick={onExportSvg}
-            disabled={!latex.trim()}
+            disabled={!hasContent}
             title="Save as vector SVG file (Ctrl+Shift+S)"
           >
             <FileCode2 size={15} />
@@ -177,7 +222,7 @@ export const ExportBar: React.FC<ExportBarProps> = ({
               type="button"
               className="mt-action-btn mt-btn-secondary mt-png-main"
               onClick={onExportPng}
-              disabled={!latex.trim()}
+              disabled={!hasContent}
               title={`Save as PNG (${pngOptions.scale}x, ${pngOptions.background}) (Ctrl+Shift+P)`}
             >
               <ImageIcon size={15} />
@@ -234,11 +279,11 @@ export const ExportBar: React.FC<ExportBarProps> = ({
             type="button"
             className="mt-action-btn mt-btn-primary"
             onClick={handleCopyClick}
-            disabled={!latex.trim()}
+            disabled={!hasContent}
             title="Copy to clipboard (Ctrl+Shift+C)"
           >
             {justCopied ? <Check size={15} /> : <Copy size={15} />}
-            <span>{justCopied ? "Copied!" : `Copy ${copyFormat === "mathml" ? "MathML" : "LaTeX"}`}</span>
+            <span>{justCopied ? "Copied!" : copyButtonLabel}</span>
           </button>
         </div>
       </div>
