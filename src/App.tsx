@@ -285,6 +285,85 @@ export const App: React.FC = () => {
     [pushSnapshot]
   );
 
+  const handleInsertLineBefore = useCallback(
+    (id: string) => {
+      const targetId = activeLineIdRef.current || id;
+      const prev = linesRef.current;
+      const idx = prev.findIndex((l) => l.id === targetId);
+      if (idx === -1) return;
+
+      const blankAbove = makeLine("");
+      const next = [...prev];
+      next.splice(idx, 0, blankAbove);
+
+      linesRef.current = next;
+      activeLineIdRef.current = targetId;
+      setLines(next);
+      setActiveLineId(targetId);
+      pushSnapshot(next, targetId, true);
+      canvasRef.current?.focusLine(targetId, "start");
+    },
+    [pushSnapshot]
+  );
+
+  const handleSplitLine = useCallback(
+    (id: string, beforeLatex: string, afterLatex: string) => {
+      const prev = linesRef.current;
+      const idx = prev.findIndex((l) => l.id === id);
+      if (idx === -1) return;
+
+      const nextLine = makeLine(afterLatex);
+      const next = [...prev];
+      next[idx] = { ...next[idx], latex: beforeLatex };
+      next.splice(idx + 1, 0, nextLine);
+
+      linesRef.current = next;
+      activeLineIdRef.current = nextLine.id;
+      setLines(next);
+      setActiveLineId(nextLine.id);
+      pushSnapshot(next, nextLine.id, true);
+      canvasRef.current?.focusLine(nextLine.id, "start");
+    },
+    [pushSnapshot]
+  );
+
+  const handleBackspaceAtStart = useCallback(
+    (id: string) => {
+      const prev = linesRef.current;
+      const idx = prev.findIndex((l) => l.id === id);
+      if (idx <= 0) return;
+
+      const above = prev[idx - 1];
+      const current = prev[idx];
+
+      // If line above is blank, simply delete the blank line and pull current formula up
+      if (above.latex.trim() === "") {
+        const next = prev.filter((_, i) => i !== idx - 1);
+        linesRef.current = next;
+        activeLineIdRef.current = current.id;
+        setLines(next);
+        setActiveLineId(current.id);
+        pushSnapshot(next, current.id, true);
+        canvasRef.current?.focusLine(current.id, "start");
+        return;
+      }
+
+      // Otherwise merge current line onto the end of the line above
+      const mergedLatex = `${above.latex}${current.latex}`;
+      const next = prev
+        .map((l, i) => (i === idx - 1 ? { ...l, latex: mergedLatex } : l))
+        .filter((_, i) => i !== idx);
+
+      linesRef.current = next;
+      activeLineIdRef.current = above.id;
+      setLines(next);
+      setActiveLineId(above.id);
+      pushSnapshot(next, above.id, true);
+      canvasRef.current?.focusLine(above.id, "end");
+    },
+    [pushSnapshot]
+  );
+
   const handleDuplicateLines = useCallback(
     (fallbackLineId: string) => {
       const prev = linesRef.current;
@@ -809,6 +888,9 @@ export const App: React.FC = () => {
           onActiveLineChange={setActiveLineId}
           onLineChange={handleLineChange}
           onAddLineAfter={handleAddLineAfter}
+          onInsertLineBefore={handleInsertLineBefore}
+          onSplitLine={handleSplitLine}
+          onBackspaceAtStart={handleBackspaceAtStart}
           onInsertLinesAfter={handleInsertLinesAfter}
           onDuplicateLines={handleDuplicateLines}
           onMoveLines={handleMoveLines}

@@ -32,6 +32,9 @@ interface MathCanvasProps {
   onActiveLineChange: (id: string) => void;
   onLineChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
+  onInsertLineBefore: (id: string) => void;
+  onSplitLine: (id: string, beforeLatex: string, afterLatex: string) => void;
+  onBackspaceAtStart: (id: string) => void;
   onInsertLinesAfter: (id: string, extraLines: string[]) => void;
   onDuplicateLines: (fallbackLineId: string) => void;
   onMoveLines: (fallbackLineId: string, delta: -1 | 1) => void;
@@ -65,6 +68,9 @@ interface MathLineRowProps {
   onFocus: (id: string) => void;
   onChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
+  onInsertLineBefore: (id: string) => void;
+  onSplitLine: (id: string, beforeLatex: string, afterLatex: string) => void;
+  onBackspaceAtStart: (id: string) => void;
   onInsertLinesAfter: (id: string, extraLines: string[]) => void;
   onDuplicateLines: (fallbackLineId: string) => void;
   onMoveLines: (fallbackLineId: string, delta: -1 | 1) => void;
@@ -89,6 +95,18 @@ function isCaretInMultilineEnv(mf: MathfieldElement): boolean {
     _mathfield?: { model?: { parentEnvironment?: { isMultiline?: boolean } } };
   };
   return Boolean(internal._mathfield?.model?.parentEnvironment?.isMultiline);
+}
+
+function isCaretAtTopLevel(mf: MathfieldElement): boolean {
+  const internal = mf as unknown as {
+    _mathfield?: {
+      model?: {
+        at?: (offset: number) => { parent?: { type?: string } } | undefined;
+      };
+    };
+  };
+  const atom = internal._mathfield?.model?.at?.(mf.position);
+  return atom?.parent?.type === "root";
 }
 
 async function copySelectionFromField(mf: MathfieldElement): Promise<string> {
@@ -164,6 +182,9 @@ const MathLineRow = ({
   onFocus,
   onChange,
   onAddLineAfter,
+  onInsertLineBefore,
+  onSplitLine,
+  onBackspaceAtStart,
   onInsertLinesAfter,
   onDuplicateLines,
   onMoveLines,
@@ -189,6 +210,9 @@ const MathLineRow = ({
     onFocus,
     onChange,
     onAddLineAfter,
+    onInsertLineBefore,
+    onSplitLine,
+    onBackspaceAtStart,
     onInsertLinesAfter,
     onDuplicateLines,
     onMoveLines,
@@ -212,6 +236,9 @@ const MathLineRow = ({
     onFocus,
     onChange,
     onAddLineAfter,
+    onInsertLineBefore,
+    onSplitLine,
+    onBackspaceAtStart,
     onInsertLinesAfter,
     onDuplicateLines,
     onMoveLines,
@@ -266,9 +293,30 @@ const MathLineRow = ({
       ) {
         if (!isCaretInMultilineEnv(mf)) {
           inputEvt.preventDefault();
+          const cb = callbacksRef.current;
+          cb.onClearSelection();
+
+          const pos = mf.position;
+          const last = mf.lastOffset;
+
+          // Caret at very start of a non-empty line -> push current formula down to the next line
+          if (pos === 0 && last > 0 && mf.selectionIsCollapsed) {
+            cb.onInsertLineBefore(line.id);
+            return;
+          }
+
+          // Caret in the middle of a top-level expression -> split formula at cursor
+          if (pos > 0 && pos < last && mf.selectionIsCollapsed && isCaretAtTopLevel(mf)) {
+            const before = mf.getValue(0, pos, "latex-expanded");
+            const after = mf.getValue(pos, last, "latex-expanded");
+            mf.blur();
+            cb.onSplitLine(line.id, before, after);
+            return;
+          }
+
+          // Caret at end (or empty line / inside nested atom) -> add blank line below
           mf.blur();
-          callbacksRef.current.onClearSelection();
-          callbacksRef.current.onAddLineAfter(line.id);
+          cb.onAddLineAfter(line.id);
         }
       }
     };
@@ -407,6 +455,12 @@ const MathLineRow = ({
           e.preventDefault();
           e.stopPropagation();
           cb.onRemoveLine(line.id);
+          return;
+        }
+        if (mf.selectionIsCollapsed && mf.position === 0 && cb.index > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onBackspaceAtStart(line.id);
         }
       }
     };
@@ -531,6 +585,9 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       onActiveLineChange,
       onLineChange,
       onAddLineAfter,
+      onInsertLineBefore,
+      onSplitLine,
+      onBackspaceAtStart,
       onInsertLinesAfter,
       onDuplicateLines,
       onMoveLines,
@@ -910,6 +967,9 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               onFocus={handleRowFocus}
               onChange={onLineChange}
               onAddLineAfter={onAddLineAfter}
+              onInsertLineBefore={onInsertLineBefore}
+              onSplitLine={onSplitLine}
+              onBackspaceAtStart={onBackspaceAtStart}
               onInsertLinesAfter={onInsertLinesAfter}
               onDuplicateLines={onDuplicateLines}
               onMoveLines={onMoveLines}
