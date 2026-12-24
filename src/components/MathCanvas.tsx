@@ -3,6 +3,8 @@ import { MathfieldElement } from "mathlive";
 import "mathlive/fonts.css";
 import { Copy, Plus, X } from "lucide-react";
 import type { EditorCommand, EquationLine } from "../types/math";
+import { copyTextToClipboard, readTextFromClipboard } from "../utils/nativeBridge";
+import { parseMultilineLatexInput } from "../utils/latexExport";
 
 // Ensure MathLive uses Vite-bundled local fonts & never makes network requests for fonts/sounds
 MathfieldElement.fontsDirectory = null;
@@ -21,12 +23,17 @@ interface MathCanvasProps {
   lines: EquationLine[];
   activeLineId: string;
   onActiveLineChange: (id: string) => void;
-  onLineChange: (id: string, latex: string) => void;
+  onLineChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
+  onInsertLinesAfter: (id: string, extraLines: string[]) => void;
   onRemoveLine: (id: string) => void;
   onClearAll: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onCopySingleLine: (latex: string) => void;
+  onZoomStep: (delta: number) => void;
   fontSize: number;
+  zoom: number;
   fontFamily: string;
   autoItalic: boolean;
   onToggleAutoItalic: () => void;
@@ -39,12 +46,16 @@ interface MathLineRowProps {
   isActive: boolean;
   autoItalic: boolean;
   registerField: (id: string, mf: MathfieldElement | null) => void;
+  onFieldMounted: (id: string, mf: MathfieldElement) => void;
   onFocus: (id: string) => void;
-  onChange: (id: string, latex: string) => void;
+  onChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
+  onInsertLinesAfter: (id: string, extraLines: string[]) => void;
   onRemoveLine: (id: string) => void;
   onMoveOut: (index: number, direction: "forward" | "backward" | "upward" | "downward") => void;
   onCopySingleLine: (latex: string) => void;
+  onUndo: () => void;
+  onRedo: () => void;
 }
 
 function isCaretInMultilineEnv(mf: MathfieldElement): boolean {
@@ -54,6 +65,66 @@ function isCaretInMultilineEnv(mf: MathfieldElement): boolean {
   return Boolean(internal._mathfield?.model?.parentEnvironment?.isMultiline);
 }
 
+async function copySelectionFromField(mf: MathfieldElement): Promise<string> {
+  const selected = mf.selectionIsCollapsed
+    ? mf.getValue("latex-expanded")
+    : mf.getValue(mf.selection, "latex-expanded");
+  if (selected) {
+    await copyTextToClipboard(selected);
+  }
+  return selected;
+}
+
+async function cutSelectionFromField(
+  mf: MathfieldElement,
+  onAfterChange: (latex: string) => void
+): Promise<void> {
+  const isCollapsed = mf.selectionIsCollapsed;
+  const selected = isCollapsed
+    ? mf.getValue("latex-expanded")
+    : mf.getValue(mf.selection, "latex-expanded");
+  if (!selected) return;
+
+  await copyTextToClipboard(selected);
+  if (isCollapsed) {
+    mf.setValue("", { silenceNotifications: true });
+  } else {
+    mf.executeCommand([
+      "insert",
+      "",
+      { insertionMode: "replaceSelection", silenceNotifications: true },
+    ]);
+  }
+  onAfterChange(mf.getValue("latex-expanded"));
+}
+
+async function pasteIntoField(
+  mf: MathfieldElement,
+  lineId: string,
+  onAfterChange: (latex: string) => void,
+  onInsertLinesAfter: (id: string, extraLines: string[]) => void
+): Promise<void> {
+  const raw = await readTextFromClipboard();
+  if (!raw) return;
+
+  const parsed = parseMultilineLatexInput(raw);
+  const nonEmpty = parsed.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return;
+
+  const first = nonEmpty[0];
+  mf.focus();
+  mf.executeCommand([
+    "insert",
+    first,
+    { insertionMode: "replaceSelection", selectionMode: "after", silenceNotifications: true },
+  ]);
+  onAfterChange(mf.getValue("latex-expanded"));
+
+  if (nonEmpty.length > 1) {
+    onInsertLinesAfter(lineId, nonEmpty.slice(1));
+  }
+}
+
 const MathLineRow = ({
   line,
   index,
@@ -61,12 +132,16 @@ const MathLineRow = ({
   isActive,
   autoItalic,
   registerField,
+  onFieldMounted,
   onFocus,
   onChange,
   onAddLineAfter,
+  onInsertLinesAfter,
   onRemoveLine,
   onMoveOut,
   onCopySingleLine,
+  onUndo,
+  onRedo,
 }: MathLineRowProps) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const mfRef = useRef<MathfieldElement | null>(null);
@@ -75,8 +150,12 @@ const MathLineRow = ({
     onFocus,
     onChange,
     onAddLineAfter,
+    onInsertLinesAfter,
     onRemoveLine,
     onMoveOut,
+    onFieldMounted,
+    onUndo,
+    onRedo,
     totalLines,
     index,
   });
@@ -84,8 +163,12 @@ const MathLineRow = ({
     onFocus,
     onChange,
     onAddLineAfter,
+    onInsertLinesAfter,
     onRemoveLine,
     onMoveOut,
+    onFieldMounted,
+    onUndo,
+    onRedo,
     totalLines,
     index,
   };
@@ -108,14 +191,16 @@ const MathLineRow = ({
       callbacksRef.current.onFocus(line.id);
     };
 
-    const handleInput = () => {
-      callbacksRef.current.onChange(line.id, mf.getValue("latex-expanded"));
+    const handleMount = () => {
+      callbacksRef.current.onFieldMounted(line.id, mf);
     };
 
-    // MathLive emits `beforeinput` with inputType="insertLineBreak" when Enter/Return
-    // is pressed in math/text mode (NEVER when Enter completes a \latex command).
-    // Note: WebKitGTK strips `inputType` on synthetic InputEvents, so MathLive also
-    // populates `data` with "insertLineBreak".
+    const handleInput = () => {
+      callbacksRef.current.onChange(line.id, mf.getValue("latex-expanded"), false);
+    };
+
+    // MathLive emits `beforeinput` with inputType="insertLineBreak" (or data="insertLineBreak"
+    // on WebKitGTK) when Enter/Return is pressed in math/text mode (NEVER during \latex completion).
     const handleBeforeInput = (e: Event) => {
       const inputEvt = e as InputEvent;
       if (
@@ -124,22 +209,66 @@ const MathLineRow = ({
       ) {
         if (!isCaretInMultilineEnv(mf)) {
           inputEvt.preventDefault();
+          mf.blur();
           callbacksRef.current.onAddLineAfter(line.id);
         }
       }
     };
 
     // Capture-phase listener on host runs BEFORE MathLive's shadow-DOM keydown listener
-    // so Ctrl+Enter and Backspace-on-empty-line work reliably even if MathLive stops bubbling.
+    // so Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+Z / Ctrl+Y / Ctrl+Enter / Backspace work reliably on WebKitGTK.
     const handleKeyDownCapture = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        e.stopPropagation();
-        callbacksRef.current.onAddLineAfter(line.id);
-        return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && !e.altKey) {
+        if (key === "enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          mf.blur();
+          callbacksRef.current.onAddLineAfter(line.id);
+          return;
+        }
+        if (key === "z" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          callbacksRef.current.onUndo();
+          return;
+        }
+        if (key === "y" || (key === "z" && e.shiftKey)) {
+          e.preventDefault();
+          e.stopPropagation();
+          callbacksRef.current.onRedo();
+          return;
+        }
+        if (key === "x" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          void cutSelectionFromField(mf, (nextLatex) =>
+            callbacksRef.current.onChange(line.id, nextLatex, true)
+          );
+          return;
+        }
+        if (key === "c" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          void copySelectionFromField(mf);
+          return;
+        }
+        if (key === "v" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          void pasteIntoField(
+            mf,
+            line.id,
+            (nextLatex) => callbacksRef.current.onChange(line.id, nextLatex, true),
+            (id, extras) => callbacksRef.current.onInsertLinesAfter(id, extras)
+          );
+          return;
+        }
       }
 
-      if (e.key === "Backspace" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "Backspace" && !mod && !e.altKey) {
         const currentVal = mf.getValue("latex-expanded").trim();
         if (currentVal === "" && callbacksRef.current.totalLines > 1) {
           e.preventDefault();
@@ -160,6 +289,7 @@ const MathLineRow = ({
     };
 
     mf.addEventListener("focus", handleFocus);
+    mf.addEventListener("mount", handleMount);
     mf.addEventListener("input", handleInput);
     mf.addEventListener("beforeinput", handleBeforeInput);
     mf.addEventListener("move-out", handleMoveOut);
@@ -172,6 +302,7 @@ const MathLineRow = ({
 
     return () => {
       mf.removeEventListener("focus", handleFocus);
+      mf.removeEventListener("mount", handleMount);
       mf.removeEventListener("input", handleInput);
       mf.removeEventListener("beforeinput", handleBeforeInput);
       mf.removeEventListener("move-out", handleMoveOut);
@@ -185,7 +316,7 @@ const MathLineRow = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [line.id]);
 
-  // Sync external updates (e.g. typing in bottom LaTeX box, loading .md or history)
+  // Sync external updates (undo/redo, bottom LaTeX textarea, opening .md or history)
   useEffect(() => {
     const mf = mfRef.current;
     if (!mf) return;
@@ -219,7 +350,7 @@ const MathLineRow = ({
           <button
             type="button"
             className="mt-line-icon-btn"
-            title="Copy only this line (LaTeX puro)"
+            title="Copiar solo esta línea (LaTeX puro)"
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               e.stopPropagation();
@@ -233,7 +364,7 @@ const MathLineRow = ({
           <button
             type="button"
             className="mt-line-icon-btn mt-line-delete"
-            title="Delete line"
+            title="Eliminar línea"
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
               e.stopPropagation();
@@ -256,10 +387,15 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       onActiveLineChange,
       onLineChange,
       onAddLineAfter,
+      onInsertLinesAfter,
       onRemoveLine,
       onClearAll,
+      onUndo,
+      onRedo,
       onCopySingleLine,
+      onZoomStep,
       fontSize,
+      zoom,
       fontFamily,
       autoItalic,
       onToggleAutoItalic,
@@ -274,6 +410,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     linesRef.current = lines;
 
     const applyFocusToField = (mf: MathfieldElement, edge?: "start" | "end") => {
+      if (!mf.isConnected) return;
       mf.focus();
       if (edge === "end") {
         mf.executeCommand("moveToMathfieldEnd");
@@ -285,13 +422,17 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     const registerField = (id: string, mf: MathfieldElement | null) => {
       if (mf) {
         fieldsMapRef.current.set(id, mf);
-        if (pendingFocusRef.current?.id === id) {
-          const { edge } = pendingFocusRef.current;
-          pendingFocusRef.current = null;
-          requestAnimationFrame(() => applyFocusToField(mf, edge));
-        }
       } else {
         fieldsMapRef.current.delete(id);
+      }
+    };
+
+    const handleFieldMounted = (id: string, mf: MathfieldElement) => {
+      if (pendingFocusRef.current?.id === id) {
+        const { edge } = pendingFocusRef.current;
+        pendingFocusRef.current = null;
+        // Double-tick focus after WebKitGTK mount ensures keyboard focus transfers reliably
+        setTimeout(() => applyFocusToField(mf, edge), 15);
       }
     };
 
@@ -307,11 +448,10 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
 
     const focusLine = (id: string, edge?: "start" | "end") => {
       const existing = fieldsMapRef.current.get(id);
-      if (existing) {
+      if (existing && existing.isConnected) {
         pendingFocusRef.current = null;
-        requestAnimationFrame(() => applyFocusToField(existing, edge));
+        setTimeout(() => applyFocusToField(existing, edge), 15);
       } else {
-        // Line is not mounted yet — will be focused deterministically upon mount in registerField
         pendingFocusRef.current = { id, edge };
       }
     };
@@ -355,12 +495,20 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
             selectionMode: "placeholder",
           },
         ]);
-        onLineChange(active.id, active.mf.getValue("latex-expanded"));
+        onLineChange(active.id, active.mf.getValue("latex-expanded"), true);
       },
 
       runCommand: (cmd: EditorCommand) => {
         if (cmd === "clear") {
           onClearAll();
+          return;
+        }
+        if (cmd === "undo") {
+          onUndo();
+          return;
+        }
+        if (cmd === "redo") {
+          onRedo();
           return;
         }
         if (cmd === "toggleAutoItalic") {
@@ -373,23 +521,18 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
         mf.focus();
         switch (cmd) {
           case "copy":
-            mf.executeCommand("copyToClipboard");
+            void copySelectionFromField(mf);
             break;
           case "cut":
-            mf.executeCommand("cutToClipboard");
-            onLineChange(id, mf.getValue("latex-expanded"));
+            void cutSelectionFromField(mf, (nextLatex) => onLineChange(id, nextLatex, true));
             break;
           case "paste":
-            mf.executeCommand("pasteFromClipboard");
-            setTimeout(() => onLineChange(id, mf.getValue("latex-expanded")), 30);
-            break;
-          case "undo":
-            mf.executeCommand("undo");
-            onLineChange(id, mf.getValue("latex-expanded"));
-            break;
-          case "redo":
-            mf.executeCommand("redo");
-            onLineChange(id, mf.getValue("latex-expanded"));
+            void pasteIntoField(
+              mf,
+              id,
+              (nextLatex) => onLineChange(id, nextLatex, true),
+              onInsertLinesAfter
+            );
             break;
           case "bold":
             mf.executeCommand([
@@ -397,7 +540,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               "\\mathbf{#@}",
               { insertionMode: "replaceSelection", selectionMode: "placeholder" },
             ]);
-            onLineChange(id, mf.getValue("latex-expanded"));
+            onLineChange(id, mf.getValue("latex-expanded"), true);
             break;
           case "italic":
             mf.executeCommand([
@@ -405,7 +548,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               "\\mathit{#@}",
               { insertionMode: "replaceSelection", selectionMode: "placeholder" },
             ]);
-            onLineChange(id, mf.getValue("latex-expanded"));
+            onLineChange(id, mf.getValue("latex-expanded"), true);
             break;
           case "textMode":
             mf.executeCommand([
@@ -413,7 +556,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               "\\text{#@}",
               { insertionMode: "replaceSelection", selectionMode: "placeholder" },
             ]);
-            onLineChange(id, mf.getValue("latex-expanded"));
+            onLineChange(id, mf.getValue("latex-expanded"), true);
             break;
         }
       },
@@ -427,7 +570,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
           `\\textcolor{${hex}}{#@}`,
           { insertionMode: "replaceSelection", selectionMode: "placeholder" },
         ]);
-        onLineChange(active.id, active.mf.getValue("latex-expanded"));
+        onLineChange(active.id, active.mf.getValue("latex-expanded"), true);
       },
 
       applyBackgroundColor: (hex: string) => {
@@ -439,7 +582,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
           `\\colorbox{${hex}}{$#@$}`,
           { insertionMode: "replaceSelection", selectionMode: "placeholder" },
         ]);
-        onLineChange(active.id, active.mf.getValue("latex-expanded"));
+        onLineChange(active.id, active.mf.getValue("latex-expanded"), true);
       },
 
       focusLine,
@@ -451,10 +594,17 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
     }));
 
     const lastLineId = lines[lines.length - 1]?.id;
+    const effectiveFontSize = Math.round((fontSize * zoom) / 100);
 
     return (
       <div
         className="mt-canvas-container"
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            onZoomStep(e.deltaY < 0 ? 15 : -15);
+          }
+        }}
         onClick={() => {
           if (lastLineId) {
             onActiveLineChange(lastLineId);
@@ -462,7 +612,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
           }
         }}
         style={{
-          ["--mt-font-size" as string]: `${fontSize}px`,
+          ["--mt-font-size" as string]: `${effectiveFontSize}px`,
           ["--mt-font-family" as string]: fontFamily,
         }}
       >
@@ -476,12 +626,16 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               isActive={line.id === activeLineId}
               autoItalic={autoItalic}
               registerField={registerField}
+              onFieldMounted={handleFieldMounted}
               onFocus={onActiveLineChange}
               onChange={onLineChange}
               onAddLineAfter={onAddLineAfter}
+              onInsertLinesAfter={onInsertLinesAfter}
               onRemoveLine={onRemoveLine}
               onMoveOut={handleMoveOut}
               onCopySingleLine={onCopySingleLine}
+              onUndo={onUndo}
+              onRedo={onRedo}
             />
           ))}
 
@@ -494,7 +648,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
                 e.stopPropagation();
                 if (lastLineId) onAddLineAfter(lastLineId);
               }}
-              title="Add a new equation line (Enter or Ctrl+Enter)"
+              title="Añadir nueva línea de ecuación (Enter o Ctrl+Enter)"
             >
               <Plus size={14} />
               <span>Nueva línea</span>

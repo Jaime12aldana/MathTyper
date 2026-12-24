@@ -29,11 +29,34 @@ import {
 } from "./utils/nativeBridge";
 
 const HISTORY_STORAGE_KEY = "mathtyper.history.v2";
+const MAX_UNDO_STEPS = 80;
+
+interface DocSnapshot {
+  lines: EquationLine[];
+  activeLineId: string;
+}
 
 let lineSeq = 1;
 function makeLine(latex = ""): EquationLine {
   lineSeq += 1;
   return { id: `line-${lineSeq}`, latex };
+}
+
+function cloneSnapshot(lines: EquationLine[], activeLineId: string): DocSnapshot {
+  return {
+    lines: lines.map((l) => ({ ...l })),
+    activeLineId,
+  };
+}
+
+function snapshotsEqual(a: DocSnapshot, b: DocSnapshot): boolean {
+  if (a.lines.length !== b.lines.length) return false;
+  for (let i = 0; i < a.lines.length; i += 1) {
+    if (a.lines[i].id !== b.lines[i].id || a.lines[i].latex !== b.lines[i].latex) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function loadHistory(): EquationHistoryItem[] {
@@ -61,6 +84,7 @@ export const App: React.FC = () => {
   const [autoItalic, setAutoItalic] = useState<boolean>(true);
   const [fontFamily, setFontFamily] = useState<string>("KaTeX_Main, serif");
   const [fontSize, setFontSize] = useState<number>(34);
+  const [zoom, setZoom] = useState<number>(100);
   const [pngOptions, setPngOptions] = useState<PngExportOptions>({
     scale: 3,
     background: "transparent",
@@ -72,6 +96,47 @@ export const App: React.FC = () => {
   const canvasRef = useRef<MathCanvasHandle>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  // Document-level Undo / Redo stack
+  const undoStackRef = useRef<DocSnapshot[]>([cloneSnapshot([initialLine], initialLine.id)]);
+  const redoStackRef = useRef<DocSnapshot[]>([]);
+  const lastTypingSnapshotAtRef = useRef<number>(0);
+
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  const activeLineIdRef = useRef(activeLineId);
+  activeLineIdRef.current = activeLineId;
+
+  const pushSnapshot = useCallback(
+    (nextLines: EquationLine[], nextActiveId: string, immediate: boolean) => {
+      const snap = cloneSnapshot(nextLines, nextActiveId);
+      const stack = undoStackRef.current;
+      const top = stack[stack.length - 1];
+      if (top && snapshotsEqual(top, snap)) return;
+
+      const now = Date.now();
+      // Coalesce rapid character-by-character typing on the same line into one undo step
+      if (
+        !immediate &&
+        stack.length > 1 &&
+        now - lastTypingSnapshotAtRef.current < 450 &&
+        top &&
+        top.lines.length === snap.lines.length &&
+        top.activeLineId === snap.activeLineId
+      ) {
+        stack[stack.length - 1] = snap;
+      } else {
+        stack.push(snap);
+        if (stack.length > MAX_UNDO_STEPS) {
+          stack.shift();
+        }
+      }
+
+      lastTypingSnapshotAtRef.current = immediate ? 0 : now;
+      redoStackRef.current = [];
+    },
+    []
+  );
+
   const showToast = useCallback((msg: string) => {
     setStatusMessage(msg);
     if (toastTimerRef.current) {
@@ -80,6 +145,33 @@ export const App: React.FC = () => {
     toastTimerRef.current = window.setTimeout(() => {
       setStatusMessage(null);
     }, 2400);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const stack = undoStackRef.current;
+    if (stack.length <= 1) return;
+    const current = stack.pop()!;
+    redoStackRef.current.push(current);
+    const prev = stack[stack.length - 1];
+    const restored = cloneSnapshot(prev.lines, prev.activeLineId);
+    setLines(restored.lines);
+    setActiveLineId(restored.activeLineId);
+    canvasRef.current?.focusLine(restored.activeLineId, "end");
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const redoStack = redoStackRef.current;
+    if (redoStack.length === 0) return;
+    const next = redoStack.pop()!;
+    undoStackRef.current.push(next);
+    const restored = cloneSnapshot(next.lines, next.activeLineId);
+    setLines(restored.lines);
+    setActiveLineId(restored.activeLineId);
+    canvasRef.current?.focusLine(restored.activeLineId, "end");
+  }, []);
+
+  const handleZoomStep = useCallback((delta: number) => {
+    setZoom((z) => Math.max(50, Math.min(250, z + delta)));
   }, []);
 
   const rawLatexLines = useMemo(() => lines.map((l) => l.latex), [lines]);
@@ -111,65 +203,107 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleLineChange = useCallback((id: string, latex: string) => {
-    setLines((prev) => prev.map((line) => (line.id === id ? { ...line, latex } : line)));
-  }, []);
+  const handleLineChange = useCallback(
+    (id: string, latex: string, immediateHistory = false) => {
+      const nextLines = linesRef.current.map((line) =>
+        line.id === id ? { ...line, latex } : line
+      );
+      setLines(nextLines);
+      pushSnapshot(nextLines, id, immediateHistory);
+    },
+    [pushSnapshot]
+  );
 
-  const handleAddLineAfter = useCallback((id: string) => {
-    const newLine = makeLine("");
-    setLines((prev) => {
+  const handleAddLineAfter = useCallback(
+    (id: string) => {
+      const newLine = makeLine("");
+      const prev = linesRef.current;
       const idx = prev.findIndex((l) => l.id === id);
-      if (idx === -1) return [...prev, newLine];
       const next = [...prev];
-      next.splice(idx + 1, 0, newLine);
-      return next;
-    });
-    setActiveLineId(newLine.id);
-    canvasRef.current?.focusLine(newLine.id, "start");
-  }, []);
+      if (idx === -1) next.push(newLine);
+      else next.splice(idx + 1, 0, newLine);
 
-  const handleRemoveLine = useCallback((id: string) => {
-    setLines((prev) => {
-      if (prev.length <= 1) return prev;
+      setLines(next);
+      setActiveLineId(newLine.id);
+      pushSnapshot(next, newLine.id, true);
+      canvasRef.current?.focusLine(newLine.id, "start");
+    },
+    [pushSnapshot]
+  );
+
+  const handleInsertLinesAfter = useCallback(
+    (id: string, extraLatexLines: string[]) => {
+      if (extraLatexLines.length === 0) return;
+      const newItems = extraLatexLines.map((l) => makeLine(l));
+      const prev = linesRef.current;
       const idx = prev.findIndex((l) => l.id === id);
-      if (idx === -1) return prev;
+      const next = [...prev];
+      if (idx === -1) next.push(...newItems);
+      else next.splice(idx + 1, 0, ...newItems);
+
+      const lastAdded = newItems[newItems.length - 1];
+      setLines(next);
+      setActiveLineId(lastAdded.id);
+      pushSnapshot(next, lastAdded.id, true);
+      canvasRef.current?.focusLine(lastAdded.id, "end");
+    },
+    [pushSnapshot]
+  );
+
+  const handleRemoveLine = useCallback(
+    (id: string) => {
+      const prev = linesRef.current;
+      if (prev.length <= 1) return;
+      const idx = prev.findIndex((l) => l.id === id);
+      if (idx === -1) return;
       const next = prev.filter((l) => l.id !== id);
       const fallback = next[Math.max(0, idx - 1)];
+
+      setLines(next);
       setActiveLineId(fallback.id);
+      pushSnapshot(next, fallback.id, true);
       canvasRef.current?.focusLine(fallback.id, "end");
-      return next;
-    });
-  }, []);
+    },
+    [pushSnapshot]
+  );
 
   const handleClearAll = useCallback(() => {
     const fresh = makeLine("");
-    setLines([fresh]);
+    const next = [fresh];
+    setLines(next);
     setActiveLineId(fresh.id);
+    pushSnapshot(next, fresh.id, true);
     canvasRef.current?.focusLine(fresh.id, "start");
-  }, []);
+  }, [pushSnapshot]);
 
   const handleRawLinesTextChange = useCallback(
     (text: string) => {
       const parsed = parseMultilineLatexInput(text);
-      setLines((prev) => {
-        const next = parsed.map((latex, idx) =>
-          prev[idx] ? { ...prev[idx], latex } : makeLine(latex)
-        );
-        if (!next.some((l) => l.id === activeLineId) && next[0]) {
-          setActiveLineId(next[0].id);
-        }
-        return next;
-      });
+      const prev = linesRef.current;
+      const next = parsed.map((latex, idx) =>
+        prev[idx] ? { ...prev[idx], latex } : makeLine(latex)
+      );
+      const nextActive = next.some((l) => l.id === activeLineIdRef.current)
+        ? activeLineIdRef.current
+        : (next[0]?.id ?? activeLineIdRef.current);
+
+      setLines(next);
+      setActiveLineId(nextActive);
+      pushSnapshot(next, nextActive, false);
     },
-    [activeLineId]
+    [pushSnapshot]
   );
 
-  const handleLoadHistory = useCallback((savedLines: string[]) => {
-    const restored = (savedLines.length > 0 ? savedLines : [""]).map((l) => makeLine(l));
-    setLines(restored);
-    setActiveLineId(restored[0].id);
-    canvasRef.current?.focusLine(restored[0].id, "end");
-  }, []);
+  const handleLoadHistory = useCallback(
+    (savedLines: string[]) => {
+      const restored = (savedLines.length > 0 ? savedLines : [""]).map((l) => makeLine(l));
+      setLines(restored);
+      setActiveLineId(restored[0].id);
+      pushSnapshot(restored, restored[0].id, true);
+      canvasRef.current?.focusLine(restored[0].id, "end");
+    },
+    [pushSnapshot]
+  );
 
   const handleInsertLatex = useCallback((snippet: string) => {
     canvasRef.current?.insertLatex(snippet);
@@ -270,12 +404,15 @@ export const App: React.FC = () => {
       const restored = (parsed.length > 0 ? parsed : [""]).map((l) => makeLine(l));
       setLines(restored);
       setActiveLineId(restored[0].id);
+      pushSnapshot(restored, restored[0].id, true);
       canvasRef.current?.focusLine(restored[0].id, "end");
-      showToast(`Abierto: ${file.name} (${restored.length} ${restored.length === 1 ? "línea" : "líneas"})`);
+      showToast(
+        `Abierto: ${file.name} (${restored.length} ${restored.length === 1 ? "línea" : "líneas"})`
+      );
     } catch (err) {
       showToast(`Error al abrir archivo: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }, [showToast]);
+  }, [pushSnapshot, showToast]);
 
   const handleExportSvg = useCallback(async () => {
     if (nonEmptyLineCount === 0) return;
@@ -327,11 +464,14 @@ export const App: React.FC = () => {
     }
   }, [nonEmptyLineCount, pngOptions, rawLatexLines, recordHistory, showToast]);
 
-  // Global keyboard shortcuts for rapid workflow
+  // Global keyboard shortcuts (Undo/Redo, Zoom, Save/Open, Copy/Export)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
+      const targetEl = e.target as HTMLElement | null;
+      const isPlainInput =
+        targetEl?.tagName === "INPUT" || targetEl?.tagName === "TEXTAREA";
 
       if (e.shiftKey) {
         if (key === "c") {
@@ -346,6 +486,9 @@ export const App: React.FC = () => {
         } else if (key === "p") {
           e.preventDefault();
           void handleExportPng();
+        } else if (key === "z" && !isPlainInput) {
+          e.preventDefault();
+          handleRedo();
         }
       } else {
         if (key === "s") {
@@ -354,6 +497,21 @@ export const App: React.FC = () => {
         } else if (key === "o") {
           e.preventDefault();
           void handleOpenMarkdown();
+        } else if (key === "=" || key === "+") {
+          e.preventDefault();
+          handleZoomStep(15);
+        } else if (key === "-") {
+          e.preventDefault();
+          handleZoomStep(-15);
+        } else if (key === "0") {
+          e.preventDefault();
+          setZoom(100);
+        } else if (key === "z" && !isPlainInput) {
+          e.preventDefault();
+          handleUndo();
+        } else if (key === "y" && !isPlainInput) {
+          e.preventDefault();
+          handleRedo();
         }
       }
     };
@@ -365,7 +523,10 @@ export const App: React.FC = () => {
     handleExportPng,
     handleExportSvg,
     handleOpenMarkdown,
+    handleRedo,
     handleSaveMarkdown,
+    handleUndo,
+    handleZoomStep,
   ]);
 
   return (
@@ -383,6 +544,14 @@ export const App: React.FC = () => {
         onFontFamilyChange={setFontFamily}
         fontSize={fontSize}
         onFontSizeChange={setFontSize}
+        zoom={zoom}
+        onZoomIn={() => handleZoomStep(15)}
+        onZoomOut={() => handleZoomStep(-15)}
+        onZoomReset={() => setZoom(100)}
+        exportTarget={exportTarget}
+        delimiterStyle={delimiterStyle}
+        hasContent={nonEmptyLineCount > 0}
+        onCopyPrimary={handleCopyPrimary}
       />
 
       <main className="mt-workspace">
@@ -393,10 +562,15 @@ export const App: React.FC = () => {
           onActiveLineChange={setActiveLineId}
           onLineChange={handleLineChange}
           onAddLineAfter={handleAddLineAfter}
+          onInsertLinesAfter={handleInsertLinesAfter}
           onRemoveLine={handleRemoveLine}
           onClearAll={handleClearAll}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
           onCopySingleLine={handleCopySingleLine}
+          onZoomStep={handleZoomStep}
           fontSize={fontSize}
+          zoom={zoom}
           fontFamily={fontFamily}
           autoItalic={autoItalic}
           onToggleAutoItalic={() => setAutoItalic((v) => !v)}

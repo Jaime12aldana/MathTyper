@@ -1,6 +1,15 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronUp, Copy, ZoomIn, ZoomOut } from "lucide-react";
 import { TOOLBAR_TABS } from "../data/toolbarTabs";
-import type { EditorCommand, MatrixKind, TabId, ToolbarButton, ToolbarGroup } from "../types/math";
+import type {
+  DelimiterStyle,
+  EditorCommand,
+  ExportTarget,
+  MatrixKind,
+  TabId,
+  ToolbarButton,
+  ToolbarGroup,
+} from "../types/math";
 import { ToolbarGlyph } from "./ToolbarGlyph";
 import { MatrixPickerPopover } from "./MatrixPickerPopover";
 import { ColorPickerPopover } from "./ColorPickerPopover";
@@ -18,6 +27,14 @@ interface ToolbarProps {
   onFontFamilyChange: (font: string) => void;
   fontSize: number;
   onFontSizeChange: (size: number) => void;
+  zoom: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onZoomReset: () => void;
+  exportTarget: ExportTarget;
+  delimiterStyle: DelimiterStyle;
+  hasContent: boolean;
+  onCopyPrimary: () => Promise<void>;
 }
 
 type OpenPopover =
@@ -26,6 +43,32 @@ type OpenPopover =
   | { type: "color" }
   | { type: "bgColor" }
   | null;
+
+interface VisibleGroupEntry {
+  tabId: TabId;
+  tabShort: string;
+  group: ToolbarGroup;
+  isExtra: boolean;
+}
+
+const EXTRA_TAB_PRIORITY: TabId[] = [
+  "general",
+  "greek",
+  "calculus",
+  "symbols",
+  "matrices",
+  "arrows",
+  "bigops",
+  "decorations",
+  "scripts",
+];
+
+function estimateGroupWidthPx(group: ToolbarGroup): number {
+  const cols = Math.ceil(group.items.length / group.rows);
+  const colWidth = group.rows === 2 ? 33 : 25;
+  const dropdownWidth = group.dropdown && group.dropdown.length > 0 ? 15 : 0;
+  return cols * colWidth + dropdownWidth + 16;
+}
 
 export const Toolbar: React.FC<ToolbarProps> = ({
   activeTab,
@@ -40,9 +83,22 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onFontFamilyChange,
   fontSize,
   onFontSizeChange,
+  zoom,
+  onZoomIn,
+  onZoomOut,
+  onZoomReset,
+  exportTarget,
+  delimiterStyle,
+  hasContent,
+  onCopyPrimary,
 }) => {
   const [popover, setPopover] = useState<OpenPopover>(null);
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
+  const [ribbonWidth, setRibbonWidth] = useState<number>(1100);
+  const [justCopied, setJustCopied] = useState<boolean>(false);
+
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const ribbonBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -61,7 +117,86 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     };
   }, []);
 
-  const currentTab = TOOLBAR_TABS.find((t) => t.id === activeTab) ?? TOOLBAR_TABS[0];
+  useEffect(() => {
+    const el = ribbonBodyRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+
+    const updateWidth = () => {
+      const w = el.clientWidth;
+      if (w > 0) setRibbonWidth(w);
+    };
+    updateWidth();
+
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const visibleGroups = useMemo<VisibleGroupEntry[]>(() => {
+    const activeTabObj = TOOLBAR_TABS.find((t) => t.id === activeTab) ?? TOOLBAR_TABS[0];
+
+    if (isExpanded) {
+      // Show active tab first, followed by all remaining tabs so every symbol is 1 click away
+      const orderedTabs = [
+        activeTabObj,
+        ...TOOLBAR_TABS.filter((t) => t.id !== activeTabObj.id),
+      ];
+      const all: VisibleGroupEntry[] = [];
+      for (const tab of orderedTabs) {
+        for (const group of tab.groups) {
+          all.push({
+            tabId: tab.id,
+            tabShort: tab.title,
+            group,
+            isExtra: tab.id !== activeTabObj.id,
+          });
+        }
+      }
+      return all;
+    }
+
+    // Smart responsive single-row fill: always show active tab groups, then fill any
+    // remaining horizontal width with high-utility groups from other tabs.
+    const entries: VisibleGroupEntry[] = activeTabObj.groups.map((group) => ({
+      tabId: activeTabObj.id,
+      tabShort: activeTabObj.title,
+      group,
+      isExtra: false,
+    }));
+
+    let usedWidth = entries.reduce((sum, e) => sum + estimateGroupWidthPx(e.group), 0);
+    if (activeTabObj.id === "general") {
+      usedWidth += 135; // font & size selectors
+    }
+
+    const available = ribbonWidth - 16;
+    if (usedWidth < available - 90) {
+      for (const tabId of EXTRA_TAB_PRIORITY) {
+        if (tabId === activeTabObj.id) continue;
+        const otherTab = TOOLBAR_TABS.find((t) => t.id === tabId);
+        if (!otherTab) continue;
+
+        for (const group of otherTab.groups) {
+          // Skip redundant edit/format groups when borrowing from general
+          if (tabId === "general" && (group.id === "gen-edit" || group.id === "gen-format")) {
+            continue;
+          }
+          const w = estimateGroupWidthPx(group);
+          if (usedWidth + w <= available) {
+            entries.push({
+              tabId: otherTab.id,
+              tabShort: otherTab.title,
+              group,
+              isExtra: true,
+            });
+            usedWidth += w;
+          }
+        }
+      }
+    }
+
+    return entries;
+  }, [activeTab, isExpanded, ribbonWidth]);
 
   const handleButtonClick = (btn: ToolbarButton) => {
     switch (btn.action.type) {
@@ -91,11 +226,30 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     }
   };
 
-  const renderGroup = (group: ToolbarGroup) => {
+  const handleTopCopyClick = async () => {
+    if (!hasContent) return;
+    await onCopyPrimary();
+    setJustCopied(true);
+    setTimeout(() => setJustCopied(false), 1400);
+  };
+
+  const targetShort =
+    exportTarget === "notion"
+      ? `Notion ${delimiterStyle === "inline" ? "$" : "$$"}`
+      : exportTarget === "obsidian"
+        ? `Obsidian ${delimiterStyle === "inline" ? "$" : "$$"}`
+        : "LaTeX";
+
+  const renderGroup = (entry: VisibleGroupEntry) => {
+    const { group, isExtra, tabShort } = entry;
     const isDropdownOpen = popover?.type === "dropdown" && popover.groupId === group.id;
 
     return (
-      <div className="mt-group" key={group.id} title={group.label}>
+      <div
+        className={`mt-group ${isExtra ? "mt-group-extra" : ""}`}
+        key={group.id}
+        title={`${tabShort} — ${group.label}`}
+      >
         <div
           className={`mt-group-grid mt-rows-${group.rows}`}
           style={{
@@ -201,30 +355,85 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
   return (
     <div className="mt-toolbar-shell" ref={toolbarRef}>
-      <div className="mt-tabs-row" role="tablist" aria-label="Math symbol categories">
-        {TOOLBAR_TABS.map((tab) => (
+      <div className="mt-top-header">
+        <div className="mt-tabs-row" role="tablist" aria-label="Math symbol categories">
+          {TOOLBAR_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={tab.id === activeTab}
+              className={`mt-tab ${tab.id === activeTab ? "active" : ""}`}
+              title={tab.title}
+              onClick={() => {
+                onTabChange(tab.id);
+                setPopover(null);
+              }}
+            >
+              <span className="mt-tab-icon">{tab.iconText}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-top-utilities">
+          <div className="mt-zoom-pill" title="Zoom (Ctrl + / Ctrl - / Ctrl 0 / Ctrl+Rueda)">
+            <button
+              type="button"
+              className="mt-zoom-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onZoomOut}
+              title="Zoom Out (Ctrl+-)"
+            >
+              <ZoomOut size={13} />
+            </button>
+            <button
+              type="button"
+              className="mt-zoom-value"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onZoomReset}
+              title="Restablecer zoom 100% (Ctrl+0)"
+            >
+              {zoom}%
+            </button>
+            <button
+              type="button"
+              className="mt-zoom-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onZoomIn}
+              title="Zoom In (Ctrl++)"
+            >
+              <ZoomIn size={13} />
+            </button>
+          </div>
+
           <button
-            key={tab.id}
             type="button"
-            role="tab"
-            aria-selected={tab.id === activeTab}
-            className={`mt-tab ${tab.id === activeTab ? "active" : ""}`}
-            title={tab.title}
+            className={`mt-expand-btn ${isExpanded ? "active" : ""}`}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              onTabChange(tab.id);
+              setIsExpanded((v) => !v);
               setPopover(null);
             }}
+            title={
+              isExpanded
+                ? "Contraer barra de símbolos"
+                : "Expandir hacia abajo para mostrar todas las pestañas a la vez"
+            }
           >
-            <span className="mt-tab-icon">{tab.iconText}</span>
+            {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            <span>{isExpanded ? "Contraer" : "Expandir todo"}</span>
           </button>
-        ))}
+        </div>
       </div>
 
-      <div className="mt-ribbon" role="tabpanel">
-        <div className="mt-ribbon-groups">
-          {currentTab.groups.map((group) => renderGroup(group))}
+      <div className={`mt-ribbon ${isExpanded ? "mt-ribbon-expanded" : ""}`} role="tabpanel">
+        <div
+          className={`mt-ribbon-groups ${isExpanded ? "mt-ribbon-wrap" : ""}`}
+          ref={ribbonBodyRef}
+        >
+          {visibleGroups.map((entry) => renderGroup(entry))}
 
-          {activeTab === "general" && (
+          {(activeTab === "general" || isExpanded) && (
             <div className="mt-group mt-font-controls">
               <select
                 className="mt-select"
@@ -253,6 +462,19 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          className={`mt-top-copy-square ${justCopied ? "copied" : ""}`}
+          disabled={!hasContent}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={handleTopCopyClick}
+          title={`Copiar al portapapeles como ${targetShort} (Ctrl+Shift+C)`}
+        >
+          {justCopied ? <Check size={22} /> : <Copy size={22} />}
+          <span className="mt-top-copy-label">{justCopied ? "Copiado" : "Copiar"}</span>
+          <span className="mt-top-copy-sub">{targetShort}</span>
+        </button>
       </div>
     </div>
   );

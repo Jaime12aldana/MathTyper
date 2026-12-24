@@ -1,5 +1,5 @@
 import { Image as TauriImage } from "@tauri-apps/api/image";
-import { writeImage, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText, writeImage, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 
@@ -30,6 +30,23 @@ export async function copyTextToClipboard(text: string): Promise<void> {
   textarea.select();
   document.execCommand("copy");
   document.body.removeChild(textarea);
+}
+
+export async function readTextFromClipboard(): Promise<string> {
+  if (isTauriRuntime()) {
+    try {
+      const txt = await readText();
+      if (typeof txt === "string") return txt;
+    } catch {
+      // Fall through to web clipboard API
+    }
+  }
+
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    return navigator.clipboard.readText();
+  }
+
+  return "";
 }
 
 /**

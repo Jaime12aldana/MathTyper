@@ -280,10 +280,11 @@ export const ExportBar: React.FC<ExportBarProps> = ({
                     onChange={(e) =>
                       onPngOptionsChange({
                         ...pngOptions,
-                        scale: Number(e.target.value) as 2 | 3 | 4,
+                        scale: Number(e.target.value) as 1 | 2 | 3 | 4,
                       })
                     }
                   >
+                    <option value={1}>1x (Standard)</option>
                     <option value={2}>2x (Retina)</option>
                     <option value={3}>3x (High DPI)</option>
                     <option value={4}>4x (Print)</option>

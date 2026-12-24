@@ -66,7 +66,7 @@ export interface EquationLine {
 }
 
 export interface PngExportOptions {
-  scale: 2 | 3 | 4;
+  scale: 1 | 2 | 3 | 4;
   background: "transparent" | "white";
   padding: number;
 }
