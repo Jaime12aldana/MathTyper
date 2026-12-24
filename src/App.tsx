@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Toolbar } from "./components/Toolbar";
+import { ExpandedSidePanel, Toolbar } from "./components/Toolbar";
 import { MathCanvas, type LineSelectionRange, type MathCanvasHandle } from "./components/MathCanvas";
 import { ExportBar } from "./components/ExportBar";
 import type {
@@ -76,6 +76,7 @@ function loadHistory(): EquationHistoryItem[] {
 export const App: React.FC = () => {
   const initialLine = useMemo(() => makeLine(""), []);
   const [activeTab, setActiveTab] = useState<TabId>("general");
+  const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [lines, setLines] = useState<EquationLine[]>([initialLine]);
   const [activeLineId, setActiveLineId] = useState<string>(initialLine.id);
   const [selectionRange, setSelectionRange] = useState<LineSelectionRange | null>(null);
@@ -108,6 +109,7 @@ export const App: React.FC = () => {
   activeLineIdRef.current = activeLineId;
   const selectionRangeRef = useRef(selectionRange);
   selectionRangeRef.current = selectionRange;
+  const lastAddedLineRef = useRef<{ id: string; at: number } | null>(null);
 
   const pushSnapshot = useCallback(
     (nextLines: EquationLine[], nextActiveId: string, immediate: boolean) => {
@@ -221,17 +223,107 @@ export const App: React.FC = () => {
 
   const handleAddLineAfter = useCallback(
     (id: string) => {
+      const now = Date.now();
+      const recent = lastAddedLineRef.current;
+      // If rapid Enter presses fired before focus finished moving to the newly created line,
+      // append after that newest active line rather than stacking blanks under the old line.
+      const effectiveId =
+        recent && now - recent.at < 180 && recent.id === activeLineIdRef.current
+          ? recent.id
+          : id;
+
       const newLine = makeLine("");
       const prev = linesRef.current;
-      const idx = prev.findIndex((l) => l.id === id);
+      const idx = prev.findIndex((l) => l.id === effectiveId);
       const next = [...prev];
       if (idx === -1) next.push(newLine);
       else next.splice(idx + 1, 0, newLine);
 
+      lastAddedLineRef.current = { id: newLine.id, at: now };
       setLines(next);
       setActiveLineId(newLine.id);
       pushSnapshot(next, newLine.id, true);
       canvasRef.current?.focusLine(newLine.id, "start");
+    },
+    [pushSnapshot]
+  );
+
+  const handleDuplicateLines = useCallback(
+    (fallbackLineId: string) => {
+      const prev = linesRef.current;
+      const range = selectionRangeRef.current;
+
+      if (range) {
+        const start = Math.min(range.anchor, range.focus);
+        const end = Math.max(range.anchor, range.focus);
+        const clones = prev.slice(start, end + 1).map((l) => makeLine(l.latex));
+        const next = [...prev.slice(0, end + 1), ...clones, ...prev.slice(end + 1)];
+        const newStart = end + 1;
+        const newEnd = end + clones.length;
+        const focusTarget = clones[clones.length - 1];
+
+        setLines(next);
+        setActiveLineId(focusTarget.id);
+        setSelectionRange({ anchor: newStart, focus: newEnd });
+        pushSnapshot(next, focusTarget.id, true);
+        canvasRef.current?.focusLine(focusTarget.id, "end");
+        return;
+      }
+
+      const targetId = activeLineIdRef.current || fallbackLineId;
+      const idx = prev.findIndex((l) => l.id === targetId);
+      if (idx === -1) return;
+
+      const duplicate = makeLine(prev[idx].latex);
+      const next = [...prev];
+      next.splice(idx + 1, 0, duplicate);
+
+      setLines(next);
+      setActiveLineId(duplicate.id);
+      pushSnapshot(next, duplicate.id, true);
+      canvasRef.current?.focusLine(duplicate.id, "end");
+    },
+    [pushSnapshot]
+  );
+
+  const handleMoveLines = useCallback(
+    (fallbackLineId: string, delta: -1 | 1) => {
+      const prev = linesRef.current;
+      if (prev.length <= 1) return;
+
+      const range = selectionRangeRef.current;
+      if (range) {
+        const start = Math.min(range.anchor, range.focus);
+        const end = Math.max(range.anchor, range.focus);
+        if (delta === -1 && start === 0) return;
+        if (delta === 1 && end === prev.length - 1) return;
+
+        const block = prev.slice(start, end + 1);
+        const without = [...prev.slice(0, start), ...prev.slice(end + 1)];
+        const insertAt = start + delta;
+        const next = [...without.slice(0, insertAt), ...block, ...without.slice(insertAt)];
+
+        setLines(next);
+        setSelectionRange({ anchor: range.anchor + delta, focus: range.focus + delta });
+        pushSnapshot(next, activeLineIdRef.current, true);
+        canvasRef.current?.focusLine(activeLineIdRef.current);
+        return;
+      }
+
+      const targetId = activeLineIdRef.current || fallbackLineId;
+      const idx = prev.findIndex((l) => l.id === targetId);
+      if (idx === -1) return;
+      const targetIdx = idx + delta;
+      if (targetIdx < 0 || targetIdx >= prev.length) return;
+
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+
+      setLines(next);
+      setActiveLineId(moved.id);
+      pushSnapshot(next, moved.id, true);
+      canvasRef.current?.focusLine(moved.id);
     },
     [pushSnapshot]
   );
@@ -557,7 +649,13 @@ export const App: React.FC = () => {
       const key = e.key.toLowerCase();
 
       if (e.shiftKey) {
-        if (key === "c") {
+        if (key === "d" && !isPlainInput) {
+          e.preventDefault();
+          handleDuplicateLines(activeLineIdRef.current);
+        } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !isPlainInput) {
+          e.preventDefault();
+          handleMoveLines(activeLineIdRef.current, e.key === "ArrowUp" ? -1 : 1);
+        } else if (key === "c") {
           e.preventDefault();
           void handleCopyPrimary();
         } else if (key === "i") {
@@ -615,8 +713,10 @@ export const App: React.FC = () => {
     handleCopySelectedLines,
     handleCutSelectedLines,
     handleDeleteSelectedLines,
+    handleDuplicateLines,
     handleExportPng,
     handleExportSvg,
+    handleMoveLines,
     handleOpenMarkdown,
     handleRedo,
     handleSaveMarkdown,
@@ -629,6 +729,8 @@ export const App: React.FC = () => {
       <Toolbar
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        isExpanded={isExpanded}
+        onToggleExpanded={() => setIsExpanded((v) => !v)}
         onInsertLatex={handleInsertLatex}
         onInsertMatrix={handleInsertMatrix}
         onCommand={handleCommand}
@@ -649,7 +751,22 @@ export const App: React.FC = () => {
         onCopyPrimary={handleCopyPrimary}
       />
 
-      <main className="mt-workspace">
+      <main className={`mt-workspace ${isExpanded ? "mt-workspace-split" : ""}`}>
+        {isExpanded && (
+          <ExpandedSidePanel
+            onInsertLatex={handleInsertLatex}
+            onInsertMatrix={handleInsertMatrix}
+            onCommand={handleCommand}
+            onApplyColor={handleApplyColor}
+            onApplyBgColor={handleApplyBgColor}
+            autoItalic={autoItalic}
+            fontFamily={fontFamily}
+            onFontFamilyChange={setFontFamily}
+            fontSize={fontSize}
+            onFontSizeChange={setFontSize}
+          />
+        )}
+
         <MathCanvas
           ref={canvasRef}
           lines={lines}
@@ -660,6 +777,8 @@ export const App: React.FC = () => {
           onLineChange={handleLineChange}
           onAddLineAfter={handleAddLineAfter}
           onInsertLinesAfter={handleInsertLinesAfter}
+          onDuplicateLines={handleDuplicateLines}
+          onMoveLines={handleMoveLines}
           onRemoveLine={handleRemoveLine}
           onDeleteSelectedLines={handleDeleteSelectedLines}
           onCopySelectedLines={handleCopySelectedLines}

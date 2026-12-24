@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronUp, Copy, LayoutGrid, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, Copy, PanelLeftClose, PanelLeftOpen, ZoomIn, ZoomOut } from "lucide-react";
 import { TOOLBAR_TABS } from "../data/toolbarTabs";
 import type {
   DelimiterStyle,
@@ -14,9 +14,11 @@ import { ToolbarGlyph } from "./ToolbarGlyph";
 import { MatrixPickerPopover } from "./MatrixPickerPopover";
 import { ColorPickerPopover } from "./ColorPickerPopover";
 
-interface ToolbarProps {
+interface ToolbarSharedProps {
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
+  isExpanded: boolean;
+  onToggleExpanded: () => void;
   onInsertLatex: (latex: string) => void;
   onInsertMatrix: (kind: MatrixKind, rows: number, cols: number) => void;
   onCommand: (cmd: EditorCommand) => void;
@@ -37,11 +39,16 @@ interface ToolbarProps {
   onCopyPrimary: () => Promise<void>;
 }
 
+interface PopoverPos {
+  top: number;
+  left: number;
+}
+
 type OpenPopover =
-  | { type: "dropdown"; groupId: string }
-  | { type: "matrix"; buttonId: string; kind: MatrixKind }
-  | { type: "color" }
-  | { type: "bgColor" }
+  | { type: "dropdown"; groupId: string; pos?: PopoverPos }
+  | { type: "matrix"; buttonId: string; kind: MatrixKind; pos?: PopoverPos }
+  | { type: "color"; pos?: PopoverPos }
+  | { type: "bgColor"; pos?: PopoverPos }
   | null;
 
 const SECTION_LABELS: Record<TabId, string> = {
@@ -56,37 +63,36 @@ const SECTION_LABELS: Record<TabId, string> = {
   calculus: "Cálculo",
 };
 
-export const Toolbar: React.FC<ToolbarProps> = ({
-  activeTab,
-  onTabChange,
-  onInsertLatex,
-  onInsertMatrix,
-  onCommand,
-  onApplyColor,
-  onApplyBgColor,
-  autoItalic,
-  fontFamily,
-  onFontFamilyChange,
-  fontSize,
-  onFontSizeChange,
-  zoom,
-  onZoomIn,
-  onZoomOut,
-  onZoomReset,
-  exportTarget,
-  delimiterStyle,
-  hasContent,
-  onCopyPrimary,
-}) => {
-  const [popover, setPopover] = useState<OpenPopover>(null);
-  const [isExpanded, setIsExpanded] = useState<boolean>(false);
-  const [justCopied, setJustCopied] = useState<boolean>(false);
+function computeFixedPos(el: HTMLElement | null): PopoverPos | undefined {
+  if (!el) return undefined;
+  const rect = el.getBoundingClientRect();
+  const maxLeft = Math.max(8, window.innerWidth - 220);
+  const maxTop = Math.max(8, window.innerHeight - 260);
+  return {
+    top: Math.min(rect.bottom + 4, maxTop),
+    left: Math.min(rect.left, maxLeft),
+  };
+}
 
-  const toolbarRef = useRef<HTMLDivElement>(null);
+function useToolbarGroups(props: {
+  onInsertLatex: (latex: string) => void;
+  onInsertMatrix: (kind: MatrixKind, rows: number, cols: number) => void;
+  onCommand: (cmd: EditorCommand) => void;
+  onApplyColor: (color: string) => void;
+  onApplyBgColor: (color: string) => void;
+  autoItalic: boolean;
+  fontFamily: string;
+  onFontFamilyChange: (font: string) => void;
+  fontSize: number;
+  onFontSizeChange: (size: number) => void;
+  useFixedPopovers: boolean;
+}) {
+  const [popover, setPopover] = useState<OpenPopover>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
-      if (toolbarRef.current && !toolbarRef.current.contains(e.target as Node)) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setPopover(null);
       }
     };
@@ -101,16 +107,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     };
   }, []);
 
-  const currentTab = TOOLBAR_TABS.find((t) => t.id === activeTab) ?? TOOLBAR_TABS[0];
-
-  const handleButtonClick = (btn: ToolbarButton) => {
+  const handleButtonClick = (btn: ToolbarButton, triggerEl: HTMLElement | null) => {
+    const pos = props.useFixedPopovers ? computeFixedPos(triggerEl) : undefined;
     switch (btn.action.type) {
       case "insert":
-        onInsertLatex(btn.action.latex);
+        props.onInsertLatex(btn.action.latex);
         setPopover(null);
         break;
       case "command":
-        onCommand(btn.action.command);
+        props.onCommand(btn.action.command);
         setPopover(null);
         break;
       case "matrixPicker": {
@@ -118,32 +123,18 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         setPopover((prev) =>
           prev?.type === "matrix" && prev.buttonId === btn.id
             ? null
-            : { type: "matrix", buttonId: btn.id, kind: matrixKind }
+            : { type: "matrix", buttonId: btn.id, kind: matrixKind, pos }
         );
         break;
       }
       case "colorPicker":
-        setPopover((prev) => (prev?.type === "color" ? null : { type: "color" }));
+        setPopover((prev) => (prev?.type === "color" ? null : { type: "color", pos }));
         break;
       case "bgColorPicker":
-        setPopover((prev) => (prev?.type === "bgColor" ? null : { type: "bgColor" }));
+        setPopover((prev) => (prev?.type === "bgColor" ? null : { type: "bgColor", pos }));
         break;
     }
   };
-
-  const handleTopCopyClick = async () => {
-    if (!hasContent) return;
-    await onCopyPrimary();
-    setJustCopied(true);
-    setTimeout(() => setJustCopied(false), 1400);
-  };
-
-  const targetShort =
-    exportTarget === "notion"
-      ? `Notion ${delimiterStyle === "inline" ? "$" : "$$"}`
-      : exportTarget === "obsidian"
-        ? `Obsidian ${delimiterStyle === "inline" ? "$" : "$$"}`
-        : "LaTeX";
 
   const renderGroup = (group: ToolbarGroup) => {
     const isDropdownOpen = popover?.type === "dropdown" && popover.groupId === group.id;
@@ -158,10 +149,15 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         >
           {group.items.map((btn) => {
             const isHighlighted =
-              (btn.id === "fmt-auto" && autoItalic) ||
+              (btn.id === "fmt-auto" && props.autoItalic) ||
               (popover?.type === "matrix" && popover.buttonId === btn.id) ||
               (popover?.type === "color" && btn.id === "fmt-color") ||
               (popover?.type === "bgColor" && btn.id === "fmt-bg");
+
+            const fixedStyle: React.CSSProperties | undefined =
+              props.useFixedPopovers && popover && "pos" in popover && popover.pos
+                ? { position: "fixed", top: popover.pos.top, left: popover.pos.left, zIndex: 300 }
+                : undefined;
 
             return (
               <div className="mt-btn-wrap" key={btn.id}>
@@ -172,35 +168,41 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                   }`}
                   title={btn.title}
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleButtonClick(btn)}
+                  onClick={(e) => handleButtonClick(btn, e.currentTarget)}
                 >
                   <ToolbarGlyph id={btn.id} label={btn.label} />
                 </button>
 
                 {popover?.type === "matrix" && popover.buttonId === btn.id && (
-                  <MatrixPickerPopover
-                    kind={popover.kind}
-                    onSelect={onInsertMatrix}
-                    onClose={() => setPopover(null)}
-                  />
+                  <div style={fixedStyle} className={fixedStyle ? "mt-fixed-pop-anchor" : undefined}>
+                    <MatrixPickerPopover
+                      kind={popover.kind}
+                      onSelect={props.onInsertMatrix}
+                      onClose={() => setPopover(null)}
+                    />
+                  </div>
                 )}
 
                 {popover?.type === "color" && btn.id === "fmt-color" && (
-                  <ColorPickerPopover
-                    title="Text Color"
-                    initialColor="#000000"
-                    onSelect={onApplyColor}
-                    onClose={() => setPopover(null)}
-                  />
+                  <div style={fixedStyle} className={fixedStyle ? "mt-fixed-pop-anchor" : undefined}>
+                    <ColorPickerPopover
+                      title="Text Color"
+                      initialColor="#000000"
+                      onSelect={props.onApplyColor}
+                      onClose={() => setPopover(null)}
+                    />
+                  </div>
                 )}
 
                 {popover?.type === "bgColor" && btn.id === "fmt-bg" && (
-                  <ColorPickerPopover
-                    title="Highlight Color"
-                    initialColor="#ffff00"
-                    onSelect={onApplyBgColor}
-                    onClose={() => setPopover(null)}
-                  />
+                  <div style={fixedStyle} className={fixedStyle ? "mt-fixed-pop-anchor" : undefined}>
+                    <ColorPickerPopover
+                      title="Highlight Color"
+                      initialColor="#ffff00"
+                      onSelect={props.onApplyBgColor}
+                      onClose={() => setPopover(null)}
+                    />
+                  </div>
                 )}
               </div>
             );
@@ -214,13 +216,14 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               className={`mt-dropdown-trigger ${isDropdownOpen ? "open" : ""}`}
               title={`More ${group.label}`}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() =>
+              onClick={(e) => {
+                const pos = props.useFixedPopovers ? computeFixedPos(e.currentTarget) : undefined;
                 setPopover((prev) =>
                   prev?.type === "dropdown" && prev.groupId === group.id
                     ? null
-                    : { type: "dropdown", groupId: group.id }
-                )
-              }
+                    : { type: "dropdown", groupId: group.id, pos }
+                );
+              }}
             >
               <span className="mt-caret">▸</span>
             </button>
@@ -230,6 +233,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 className="mt-popover mt-flyout"
                 style={{
                   gridTemplateColumns: `repeat(${group.dropdownCols ?? 3}, 34px)`,
+                  ...(props.useFixedPopovers && popover.pos
+                    ? { position: "fixed", top: popover.pos.top, left: popover.pos.left, zIndex: 300 }
+                    : {}),
                 }}
                 onMouseDown={(e) => e.stopPropagation()}
               >
@@ -240,7 +246,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                     className="mt-btn mt-btn-flyout"
                     title={sub.title}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => handleButtonClick(sub)}
+                    onClick={(e) => handleButtonClick(sub, e.currentTarget)}
                   >
                     <ToolbarGlyph id={sub.id} label={sub.label} />
                   </button>
@@ -258,8 +264,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       <select
         className="mt-select"
         aria-label="Math Font"
-        value={fontFamily}
-        onChange={(e) => onFontFamilyChange(e.target.value)}
+        value={props.fontFamily}
+        onChange={(e) => props.onFontFamilyChange(e.target.value)}
       >
         <option value="KaTeX_Main, serif">— Font (KaTeX) —</option>
         <option value="Cambria Math, STIX Two Math, serif">Cambria / STIX</option>
@@ -270,8 +276,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       <select
         className="mt-select"
         aria-label="Font Size"
-        value={fontSize}
-        onChange={(e) => onFontSizeChange(Number(e.target.value))}
+        value={props.fontSize}
+        onChange={(e) => props.onFontSizeChange(Number(e.target.value))}
       >
         <option value={22}>Size: 18pt</option>
         <option value={28}>Size: 24pt</option>
@@ -282,8 +288,57 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     </div>
   );
 
+  return { containerRef, setPopover, renderGroup, renderFontControls };
+}
+
+/**
+ * Top bar:
+ * - Collapsed mode: classic 9-tab MathType ribbon + top-right square Copy button + Zoom + Expand button.
+ * - Expanded mode: slim top header with Zoom, Collapse button, and square Copy button (all 9 sections move to the left SidePanel).
+ */
+export const Toolbar: React.FC<ToolbarSharedProps> = (props) => {
+  const {
+    activeTab,
+    onTabChange,
+    isExpanded,
+    onToggleExpanded,
+    zoom,
+    onZoomIn,
+    onZoomOut,
+    onZoomReset,
+    exportTarget,
+    delimiterStyle,
+    hasContent,
+    onCopyPrimary,
+  } = props;
+
+  const [justCopied, setJustCopied] = useState(false);
+  const { containerRef, setPopover, renderGroup, renderFontControls } = useToolbarGroups({
+    ...props,
+    useFixedPopovers: false,
+  });
+
+  const currentTab = TOOLBAR_TABS.find((t) => t.id === activeTab) ?? TOOLBAR_TABS[0];
+
+  const handleTopCopyClick = async () => {
+    if (!hasContent) return;
+    await onCopyPrimary();
+    setJustCopied(true);
+    setTimeout(() => setJustCopied(false), 1400);
+  };
+
+  const targetShort =
+    exportTarget === "notion"
+      ? `Notion ${delimiterStyle === "inline" ? "$" : "$$"}`
+      : exportTarget === "obsidian"
+        ? `Obsidian ${delimiterStyle === "inline" ? "$" : "$$"}`
+        : "LaTeX";
+
   return (
-    <div className="mt-toolbar-shell" ref={toolbarRef}>
+    <div
+      className={`mt-toolbar-shell ${isExpanded ? "mt-toolbar-shell-compact" : ""}`}
+      ref={containerRef}
+    >
       <div className="mt-top-header">
         {!isExpanded ? (
           <div className="mt-tabs-row" role="tablist" aria-label="Math symbol categories">
@@ -306,8 +361,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           </div>
         ) : (
           <div className="mt-expanded-header-title">
-            <LayoutGrid size={14} />
-            <span>Panel completo de símbolos y plantillas</span>
+            <PanelLeftClose size={15} />
+            <span>Panel lateral de símbolos</span>
           </div>
         )}
 
@@ -347,54 +402,94 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             className={`mt-expand-btn ${isExpanded ? "active" : ""}`}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              setIsExpanded((v) => !v);
+              onToggleExpanded();
               setPopover(null);
             }}
             title={
               isExpanded
                 ? "Volver a vista contraída por pestañas"
-                : "Expandir hacia abajo mostrando todas las secciones organizadas"
+                : "Expandir secciones en un panel lateral"
             }
           >
-            {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            <span>{isExpanded ? "Vista por pestañas" : "Expandir todo"}</span>
+            {isExpanded ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+            <span>{isExpanded ? "Vista por pestañas" : "Panel lateral"}</span>
           </button>
+
+          {isExpanded && (
+            <button
+              type="button"
+              className={`mt-top-copy-square mt-top-copy-square-sm ${justCopied ? "copied" : ""}`}
+              disabled={!hasContent}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleTopCopyClick}
+              title={`Copiar al portapapeles como ${targetShort} (Ctrl+Shift+C)`}
+            >
+              {justCopied ? <Check size={18} /> : <Copy size={18} />}
+              <span className="mt-top-copy-label">{justCopied ? "Copiado" : "Copiar"}</span>
+              <span className="mt-top-copy-sub">{targetShort}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      <div className={`mt-ribbon ${isExpanded ? "mt-ribbon-expanded" : ""}`} role="tabpanel">
-        {!isExpanded ? (
+      {!isExpanded && (
+        <div className="mt-ribbon" role="tabpanel">
           <div className="mt-ribbon-groups">
             {currentTab.groups.map((group) => renderGroup(group))}
             {activeTab === "general" && renderFontControls()}
           </div>
-        ) : (
-          <div className="mt-expanded-sections">
-            {TOOLBAR_TABS.map((tab) => (
-              <section className="mt-section-card" key={tab.id}>
-                <div className="mt-section-title">{SECTION_LABELS[tab.id]}</div>
-                <div className="mt-section-body">
-                  {tab.groups.map((group) => renderGroup(group))}
-                  {tab.id === "general" && renderFontControls()}
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
 
-        <button
-          type="button"
-          className={`mt-top-copy-square ${justCopied ? "copied" : ""}`}
-          disabled={!hasContent}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleTopCopyClick}
-          title={`Copiar al portapapeles como ${targetShort} (Ctrl+Shift+C)`}
-        >
-          {justCopied ? <Check size={22} /> : <Copy size={22} />}
-          <span className="mt-top-copy-label">{justCopied ? "Copiado" : "Copiar"}</span>
-          <span className="mt-top-copy-sub">{targetShort}</span>
-        </button>
-      </div>
+          <button
+            type="button"
+            className={`mt-top-copy-square ${justCopied ? "copied" : ""}`}
+            disabled={!hasContent}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleTopCopyClick}
+            title={`Copiar al portapapeles como ${targetShort} (Ctrl+Shift+C)`}
+          >
+            {justCopied ? <Check size={22} /> : <Copy size={22} />}
+            <span className="mt-top-copy-label">{justCopied ? "Copiado" : "Copiar"}</span>
+            <span className="mt-top-copy-sub">{targetShort}</span>
+          </button>
+        </div>
+      )}
     </div>
+  );
+};
+
+interface SidePanelProps {
+  onInsertLatex: (latex: string) => void;
+  onInsertMatrix: (kind: MatrixKind, rows: number, cols: number) => void;
+  onCommand: (cmd: EditorCommand) => void;
+  onApplyColor: (color: string) => void;
+  onApplyBgColor: (color: string) => void;
+  autoItalic: boolean;
+  fontFamily: string;
+  onFontFamilyChange: (font: string) => void;
+  fontSize: number;
+  onFontSizeChange: (size: number) => void;
+}
+
+/**
+ * Expanded mode Left Side Panel showing all 9 sections cleanly labeled and stacked vertically.
+ */
+export const ExpandedSidePanel: React.FC<SidePanelProps> = (props) => {
+  const { containerRef, renderGroup, renderFontControls } = useToolbarGroups({
+    ...props,
+    useFixedPopovers: true,
+  });
+
+  return (
+    <aside className="mt-side-panel" ref={containerRef} aria-label="Panel lateral de símbolos">
+      {TOOLBAR_TABS.map((tab) => (
+        <section className="mt-section-card mt-side-section" key={tab.id}>
+          <div className="mt-section-title">{SECTION_LABELS[tab.id]}</div>
+          <div className="mt-section-body">
+            {tab.groups.map((group) => renderGroup(group))}
+            {tab.id === "general" && renderFontControls()}
+          </div>
+        </section>
+      ))}
+    </aside>
   );
 };

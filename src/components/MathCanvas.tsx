@@ -33,6 +33,8 @@ interface MathCanvasProps {
   onLineChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
   onInsertLinesAfter: (id: string, extraLines: string[]) => void;
+  onDuplicateLines: (fallbackLineId: string) => void;
+  onMoveLines: (fallbackLineId: string, delta: -1 | 1) => void;
   onRemoveLine: (id: string) => void;
   onDeleteSelectedLines: () => void;
   onCopySelectedLines: () => Promise<void>;
@@ -64,6 +66,8 @@ interface MathLineRowProps {
   onChange: (id: string, latex: string, immediateHistory?: boolean) => void;
   onAddLineAfter: (id: string) => void;
   onInsertLinesAfter: (id: string, extraLines: string[]) => void;
+  onDuplicateLines: (fallbackLineId: string) => void;
+  onMoveLines: (fallbackLineId: string, delta: -1 | 1) => void;
   onRemoveLine: (id: string) => void;
   onSelectAllLines: (lineId: string) => void;
   onExtendSelection: (fromIndex: number, delta: -1 | 1) => void;
@@ -161,6 +165,8 @@ const MathLineRow = ({
   onChange,
   onAddLineAfter,
   onInsertLinesAfter,
+  onDuplicateLines,
+  onMoveLines,
   onRemoveLine,
   onSelectAllLines,
   onExtendSelection,
@@ -184,6 +190,8 @@ const MathLineRow = ({
     onChange,
     onAddLineAfter,
     onInsertLinesAfter,
+    onDuplicateLines,
+    onMoveLines,
     onRemoveLine,
     onSelectAllLines,
     onExtendSelection,
@@ -205,6 +213,8 @@ const MathLineRow = ({
     onChange,
     onAddLineAfter,
     onInsertLinesAfter,
+    onDuplicateLines,
+    onMoveLines,
     onRemoveLine,
     onSelectAllLines,
     onExtendSelection,
@@ -270,6 +280,20 @@ const MathLineRow = ({
       const cb = callbacksRef.current;
 
       if (mod && !e.altKey) {
+        // Sublime-style duplicate line(s): Ctrl+Shift+D
+        if (e.shiftKey && key === "d") {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onDuplicateLines(line.id);
+          return;
+        }
+        // Sublime-style move line(s) up/down: Ctrl+Shift+ArrowUp / Ctrl+Shift+ArrowDown
+        if (e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          e.preventDefault();
+          e.stopPropagation();
+          cb.onMoveLines(line.id, e.key === "ArrowUp" ? -1 : 1);
+          return;
+        }
         if (key === "a" && !e.shiftKey) {
           if (cb.totalLines > 1) {
             e.preventDefault();
@@ -277,7 +301,6 @@ const MathLineRow = ({
             cb.onSelectAllLines(line.id);
             return;
           }
-          // Single line: let MathLive select all cleanly
           e.preventDefault();
           e.stopPropagation();
           mf.select();
@@ -509,6 +532,8 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       onLineChange,
       onAddLineAfter,
       onInsertLinesAfter,
+      onDuplicateLines,
+      onMoveLines,
       onRemoveLine,
       onDeleteSelectedLines,
       onCopySelectedLines,
@@ -546,14 +571,35 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       return () => window.removeEventListener("mouseup", clearDrag);
     }, []);
 
-    const applyFocusToField = (mf: MathfieldElement, edge?: "start" | "end") => {
+    const forceFocusField = (mf: MathfieldElement, edge?: "start" | "end") => {
       if (!mf.isConnected) return;
       mf.focus();
+      const sink = mf.shadowRoot?.querySelector(
+        '[part="keyboard-sink"]'
+      ) as HTMLElement | null;
+      if (sink && !mf.hasFocus()) {
+        sink.focus();
+      }
       if (edge === "end") {
         mf.executeCommand("moveToMathfieldEnd");
       } else if (edge === "start") {
         mf.executeCommand("moveToMathfieldStart");
       }
+    };
+
+    const scheduleReliableFocus = (id: string, mf: MathfieldElement, edge?: "start" | "end") => {
+      // Immediate attempt + next-frame verification ensures rapid Enter presses always land on the new line
+      forceFocusField(mf, edge);
+      requestAnimationFrame(() => {
+        if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
+          forceFocusField(mf, edge);
+        }
+      });
+      setTimeout(() => {
+        if (activeLineIdRef.current === id && mf.isConnected && !mf.hasFocus()) {
+          forceFocusField(mf, edge);
+        }
+      }, 30);
     };
 
     const registerField = (id: string, mf: MathfieldElement | null) => {
@@ -568,7 +614,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       if (pendingFocusRef.current?.id === id) {
         const { edge } = pendingFocusRef.current;
         pendingFocusRef.current = null;
-        setTimeout(() => applyFocusToField(mf, edge), 15);
+        scheduleReliableFocus(id, mf, edge);
       }
     };
 
@@ -586,7 +632,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
       const existing = fieldsMapRef.current.get(id);
       if (existing && existing.isConnected) {
         pendingFocusRef.current = null;
-        setTimeout(() => applyFocusToField(existing, edge), 15);
+        scheduleReliableFocus(id, existing, edge);
       } else {
         pendingFocusRef.current = { id, edge };
       }
@@ -829,6 +875,8 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
               onChange={onLineChange}
               onAddLineAfter={onAddLineAfter}
               onInsertLinesAfter={onInsertLinesAfter}
+              onDuplicateLines={onDuplicateLines}
+              onMoveLines={onMoveLines}
               onRemoveLine={onRemoveLine}
               onSelectAllLines={handleSelectAllLines}
               onExtendSelection={handleExtendSelection}
@@ -865,7 +913,7 @@ export const MathCanvas = forwardRef<MathCanvasHandle, MathCanvasProps>(
 
             {hasMultiSelection && (
               <span className="mt-selection-pill">
-                {selEnd - selStart + 1} líneas seleccionadas (Ctrl+C / Ctrl+X / Supr)
+                {selEnd - selStart + 1} líneas seleccionadas (Ctrl+C / Ctrl+X / Ctrl+Shift+D / Supr)
               </span>
             )}
           </div>
